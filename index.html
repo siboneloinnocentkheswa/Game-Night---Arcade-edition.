@@ -269,7 +269,7 @@
   <div id="app">
     <section id="screen-splash" aria-label="Loading Couch Arcade">
       <div class="splash-title">COUCH ARCADE</div>
-      <div class="splash-sub">Big-Screen TV Edition • 9 Classic Games</div>
+      <div class="splash-sub">A K-APPS STUDIO Production • Created by Sibonelo Innocent Kheswa</div>
       <div class="splash-track"><div class="splash-fill" id="splash-progress"></div></div>
     </section>
 
@@ -281,7 +281,7 @@
           </div>
           <div style="text-align:left">
             <div class="brand-name">COUCH ARCADE</div>
-            <div class="brand-tag">9 TV-First Classics</div>
+            <div class="brand-tag">by K-APPS STUDIO</div>
           </div>
         </button>
         <div class="topbar-actions">
@@ -331,6 +331,9 @@
         <div class="section-header"><h2 class="section-title">Living Room Stats</h2></div>
         <div class="highlights-grid" id="highlights-grid"></div>
       </section>
+      <footer style="text-align:center; padding:18px 0 8px; border-top:1px solid var(--border-subtle); color:var(--text-muted); font-size:0.84rem;">
+        &copy; 2026 <strong style="color:var(--text-primary);">K-APPS STUDIO</strong> &bull; Created by <strong style="color:var(--cyan);">Sibonelo Innocent Kheswa</strong>
+      </footer>
     </main>
 
     <section id="screen-gameplay" class="hidden">
@@ -341,6 +344,7 @@
         </div>
         <div class="hud-center" id="hud-metrics"></div>
         <div class="hud-right">
+          <button class="hud-btn hidden" id="btn-hud-undo"><span>Undo</span></button>
           <button class="hud-btn" id="btn-hud-how"><span>How to Play</span></button>
           <button class="hud-btn" id="btn-hud-sound"><span>Sound</span></button>
           <button class="hud-btn" id="btn-hud-restart"><span>Restart</span></button>
@@ -371,6 +375,10 @@
         <div class="info-block hidden" id="inst-colors-group">
           <h4>Choose Your Colors</h4>
           <div id="inst-colors-options"></div>
+        </div>
+        <div class="info-block hidden" id="inst-size-group">
+          <h4>Board Size</h4>
+          <div class="segmented" id="inst-size-options"></div>
         </div>
         <div class="info-block hidden" id="inst-diff-group">
           <h4>AI Difficulty</h4>
@@ -677,6 +685,7 @@
         this.aiT = 0;
         this.captured = { w: [], b: [] };
         this.pendingPromo = null;
+        this.history = [];
         this.fx = createEffects();
         this._comp();
         this._hud();
@@ -930,7 +939,25 @@
         if (pieces.length === 3 && pieces.some(p => p.t === 'B' || p.t === 'N')) return true;
         return false;
       }
+      undo() {
+        if (this.fin || !this.history.length || this.pendingPromo) return;
+        const steps = (this.mode === 'ai' && this.turn === 'w' && this.history.length >= 2) ? 2 : 1;
+        let snap = null;
+        for (let i = 0; i < steps && this.history.length; i++) snap = this.history.pop();
+        if (!snap) return;
+        this.b = snap.b; this.castle = snap.castle; this.ep = snap.ep;
+        this.turn = snap.turn; this.halfMove = snap.halfMove; this.lastMove = snap.lastMove;
+        this.captured = snap.captured; this.inCheck = snap.inCheck;
+        this.selected = null; this.legalForSel = []; this.aiT = 0;
+        AudioSys.click(); this._hud();
+      }
       _execMove(m, fromPromo = false) {
+        this.history.push({
+          b: this.b.map(r => r.map(p => p ? { ...p } : null)),
+          castle: { ...this.castle }, ep: this.ep ? { ...this.ep } : null,
+          turn: this.turn, halfMove: this.halfMove, lastMove: this.lastMove,
+          captured: { w: [...this.captured.w], b: [...this.captured.b] }, inCheck: this.inCheck
+        });
         const capTarget = this.b[m.tr][m.tc] || (m.epCap ? this.b[m.epCap.r][m.epCap.c] : null);
         if (capTarget) this.captured[this.turn].push(capTarget);
         const movingPiece = this.b[m.fr][m.fc];
@@ -947,7 +974,7 @@
         const nextLegal = this._legalMoves(this._cloneState(), this.turn);
         if (!nextLegal.length || this.halfMove >= 100 || this._isInsufficient()) {
           this.fin = true;
-          const winner = this.inCheck ? (this.turn === 'w' ? 'b' : 'w') : 'draw';
+          const winner = (!nextLegal.length && this.inCheck) ? (this.turn === 'w' ? 'b' : 'w') : 'draw';
           if (this.mode === 'ai') Storage.saveGame('chess', g => { winner === 'w' ? g.wins++ : (winner === 'b' ? g.losses++ : g.draws++); return false; });
           if (winner === 'w') AudioSys.win(); else if (winner === 'b') AudioSys.lose();
           this.cb.gameOver({
@@ -963,6 +990,7 @@
       }
       update(dt) {
         this.fx.update(dt);
+        if (this.turnLock > 0) this.turnLock = Math.max(0, this.turnLock - dt);
         if (!this.fin && this.mode === 'ai' && this.turn === 'b') {
           this.aiT -= dt;
           if (this.aiT <= 0) { const m = this._chooseAiMove(); if (m) this._execMove(m); }
@@ -1092,16 +1120,32 @@
         this.players = seatIndices.map((seat, i) => ({
           id: i, seat, colorKey: this.colors[i], isAi: this.mode === 'ai' && i > 0, tokens: [-1, -1, -1, -1]
         }));
-        this.turnIdx = 0; this.dice = 1; this.rollAnim = 0; this.consecSixes = 0;
+        this.turnIdx = 0; this.dice = 1; this.rollAnim = 0; this.consecSixes = 0; this.turnLock = 0;
         this.phase = 'roll'; // 'roll' | 'rolling' | 'move' | 'hopping' | 'skip'
         this.hop = null; this.hoverToken = -1; this.skipTimer = 0; this.statusMsg = '';
         this.finished = false; this.aiT = 0; this.fx.clear();
         this._comp(); this._hud();
       }
       _comp() {
-        const s = clamp(Math.min(this.w - 30, this.h - 104), 250, 520);
-        this.br = { x: (this.w - s) * 0.5, y: (this.h - s) * 0.5 - 32, s, cell: s / 15 };
-        this.diceBox = { x: this.w * 0.5 - 115, y: this.br.y + s + 38, size: 54 };
+        const sidePad = this.w >= 460 ? 164 : 24;
+        const vertPad = this.w >= 460 ? 74 : 136;
+        const s = clamp(Math.min(this.w - sidePad, this.h - vertPad), 230, 510);
+        this.br = { x: (this.w - s) * 0.5, y: (this.h - s) * 0.5 + 10, s, cell: s / 15 };
+      }
+      _seatDicePos(seat) {
+        const br = this.br, sz = 52;
+        if (this.w >= br.s + 160) {
+          const dx = 46;
+          if (seat === 0) return { x: br.x - dx, y: br.y + br.cell * 3, size: sz }; // Outside Top-Left
+          if (seat === 1) return { x: br.x + br.s + dx, y: br.y + br.cell * 3, size: sz }; // Outside Top-Right
+          if (seat === 2) return { x: br.x + br.s + dx, y: br.y + br.s - br.cell * 3, size: sz }; // Outside Bottom-Right
+          return { x: br.x - dx, y: br.y + br.s - br.cell * 3, size: sz }; // Outside Bottom-Left
+        }
+        // Narrow portrait fallback: outside above/below the houses, never inside
+        if (seat === 0) return { x: br.x + br.cell * 3, y: br.y - 38, size: 46 };
+        if (seat === 1) return { x: br.x + br.s - br.cell * 3, y: br.y - 38, size: 46 };
+        if (seat === 2) return { x: br.x + br.s - br.cell * 3, y: br.y + br.s + 38, size: 46 };
+        return { x: br.x + br.cell * 3, y: br.y + br.s + 38, size: 46 };
       }
       resize(w, h) { this.w = w; this.h = h; this._comp(); }
       _hud() {
@@ -1142,7 +1186,7 @@
         this._hud();
       }
       _advanceTurn() {
-        this.consecSixes = 0;
+        this.consecSixes = 0; this.turnLock = 0.8;
         this.turnIdx = (this.turnIdx + 1) % this.players.length;
         this.phase = 'roll'; this.statusMsg = ''; this.hoverToken = -1;
         if (this.players[this.turnIdx].isAi) this.aiT = 0.45;
@@ -1217,9 +1261,28 @@
           if (Math.hypot(x - pt.x, y - pt.y) < this.br.cell * 0.85) { this.hoverToken = i; return; }
         }
       }
+      onKeyDown(e) {
+        if (this.finished || this.players[this.turnIdx].isAi || this.phase !== 'roll' || this.turnLock > 0) return;
+        const expected = String(this.turnIdx + 1);
+        if (e.key === expected || e.code === `Digit${expected}`) this._startRoll();
+      }
       onPointerDown(x, y) {
         if (this.finished || this.players[this.turnIdx].isAi || this.phase === 'rolling' || this.phase === 'hopping' || this.phase === 'skip') return;
-        if (this.phase === 'roll') { this._startRoll(); return; }
+        if (this.phase === 'roll') {
+          if (this.turnLock > 0) return;
+          const pl = this.players[this.turnIdx];
+          const db = this._seatDicePos(pl.seat);
+          const corner = this.corners[pl.seat];
+          const bx = this.br.x + corner.base[1] * this.br.cell;
+          const by = this.br.y + corner.base[0] * this.br.cell;
+          const bSize = this.br.cell * 6;
+          const hitDice = Math.hypot(x - db.x, y - db.y) <= db.size * 0.9;
+          const hitBase = x >= bx && x <= bx + bSize && y >= by && y <= by + bSize;
+          if (hitDice || hitBase) {
+            this._startRoll();
+          }
+          return;
+        }
         const pl = this.players[this.turnIdx], mov = this._movable(pl, this.dice);
         for (const i of mov) {
           const pt = this._stepScreenPos(pl, i, pl.tokens[i]);
@@ -1330,10 +1393,19 @@
             ctx.beginPath(); ctx.arc(pt.x, pt.y + liftY, br.cell * 0.36 * bounceScale, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
           }
         }
-        const db = this.diceBox;
-        drawDice(ctx, db.x, db.y, db.size, this.dice, this.phase === 'rolling', PLAYER_COLORS[curPl.colorKey].hex);
-        ctx.fillStyle = '#f8fafc'; ctx.font = '800 15px Inter, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        ctx.fillText(this.statusMsg || (this.phase === 'rolling' ? 'Rolling...' : `${PLAYER_COLORS[curPl.colorKey].name}: Click to Roll`), db.x + db.size * 0.72, db.y);
+        // Draw the single dice in the active player's corner!
+        const db = this._seatDicePos(curPl.seat);
+        const curCol = PLAYER_COLORS[curPl.colorKey];
+        if (this.phase === 'roll') {
+          ctx.save();
+          ctx.strokeStyle = curCol.hex; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.roundRect(db.x - db.size * 0.62, db.y - db.size * 0.62, db.size * 1.24, db.size * 1.24, 14);
+          ctx.stroke();
+          ctx.restore();
+        }
+        drawDice(ctx, db.x, db.y, db.size, this.dice, this.phase === 'rolling', curCol.hex);
+        ctx.fillStyle = '#f8fafc'; ctx.font = '800 15px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(this.statusMsg || (this.phase === 'rolling' ? 'Rolling...' : `${curCol.name}: Click Dice or Base to Roll`), this.w * 0.5, 22);
         this.fx.draw(ctx);
       }
     }
@@ -1352,19 +1424,20 @@
       }
       reset() {
         this.players = Array.from({ length: this.playerCount }, (_, i) => ({
-          id: i, colorKey: this.colors[i], isAi: this.mode === 'ai' && i > 0, pos: 1
+          id: i, colorKey: this.colors[i], isAi: this.mode === 'ai' && i > 0, pos: 0
         }));
-        this.turnIdx = 0; this.dice = 1; this.phase = 'roll'; this.rollAnim = 0;
+        this.turnIdx = 0; this.dice = 1; this.phase = 'roll'; this.rollAnim = 0; this.skipTimer = 0; this.statusMsg = '';
         this.hop = null; this.slide = null; this.fin = false; this.aiT = 0; this.fx.clear();
         this._comp(); this._hud();
       }
       _comp() {
-        const s = clamp(Math.min(this.w - 30, this.h - 104), 250, 520);
-        this.br = { x: (this.w - s) * 0.5, y: (this.h - s) * 0.5 - 32, s, cell: s / 10 };
+        const s = clamp(Math.min(this.w - 76, this.h - 108), 220, 520);
+        this.br = { x: (this.w - s) * 0.5 + 14, y: (this.h - s) * 0.5 - 32, s, cell: s / 10 };
         this.diceBox = { x: this.w * 0.5 - 100, y: this.br.y + s + 38, size: 54 };
       }
       resize(w, h) { this.w = w; this.h = h; this._comp(); }
-      _sqCenter(n) {
+      _sqCenter(n, id = 0) {
+        if (n <= 0) return { x: this.br.x - 24, y: this.br.y + this.br.s - 18 - id * 18 };
         const idx = n - 1, rowFromBot = Math.floor(idx / 10), colInRow = idx % 10;
         const c = rowFromBot % 2 === 0 ? colInRow : 9 - colInRow, r = 9 - rowFromBot;
         return { x: this.br.x + (c + 0.5) * this.br.cell, y: this.br.y + (r + 0.5) * this.br.cell };
@@ -1386,7 +1459,20 @@
       }
       _finishRoll() {
         this.dice = this.targetDice;
-        const cur = this.players[this.turnIdx], target = Math.min(100, cur.pos + this.dice);
+        const cur = this.players[this.turnIdx], cName = PLAYER_COLORS[cur.colorKey].name;
+        if (cur.pos === 0) {
+          if (this.dice === 6) {
+            this.phase = 'hopping';
+            this.hop = { pl: cur, fromSq: 0, toSq: 1, finalSq: 1, t: 0, dur: 0.22 };
+            this.statusMsg = `${cName} rolled 6 — Entered board!`;
+            AudioSys.pop(3);
+          } else {
+            this.phase = 'skip'; this.skipTimer = 0.85;
+            this.statusMsg = `${cName} rolled ${this.dice} — Need 6 to enter!`;
+          }
+          this._hud(); return;
+        }
+        const target = Math.min(100, cur.pos + this.dice);
         if (target === cur.pos) { this._endStep(cur); return; }
         this.phase = 'hopping';
         this.hop = { pl: cur, fromSq: cur.pos, toSq: cur.pos + 1, finalSq: target, t: 0, dur: 0.14 };
@@ -1404,6 +1490,17 @@
         this._finishTurn(cur);
       }
       _finishTurn(cur) {
+        // Knock out any opponent sharing the same square!
+        if (cur.pos > 0 && cur.pos < 100) {
+          for (const other of this.players) {
+            if (other.id !== cur.id && other.pos === cur.pos) {
+              other.pos = 0;
+              const pt = this._sqCenter(cur.pos);
+              this.fx.popup(pt.x, pt.y - 18, 'KNOCKOUT!', '#f59e0b');
+              AudioSys.boom();
+            }
+          }
+        }
         if (cur.pos === 100) {
           this.fin = true; this.fx.celebrate(this.w, this.h);
           const won = !cur.isAi && cur.id === 0;
@@ -1413,8 +1510,13 @@
           this.cb.gameOver({ title: `${cName} Reached 100!`, subtitle: 'Snakes & Ladders', primaryLabel: 'Winner', primaryVal: cName, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.snakes.wins), isRecord: false, summary: 'First player to reach square 100.' });
           this._hud(); return;
         }
-        this.turnIdx = (this.turnIdx + 1) % this.players.length;
-        this.phase = 'roll';
+        if (this.dice === 6) {
+          this.phase = 'roll';
+          this.statusMsg = `${PLAYER_COLORS[cur.colorKey].name} rolled 6 — Roll again!`;
+        } else {
+          this.turnIdx = (this.turnIdx + 1) % this.players.length;
+          this.phase = 'roll'; this.statusMsg = '';
+        }
         if (this.players[this.turnIdx].isAi) this.aiT = 0.5;
         this._hud();
       }
@@ -1442,6 +1544,16 @@
           if (this.slide.t >= this.slide.dur) {
             this.slide.pl.pos = this.slide.toSq;
             const pl = this.slide.pl; this.slide = null; this._finishTurn(pl);
+          }
+          return;
+        }
+        if (this.phase === 'skip') {
+          this.skipTimer -= dt;
+          if (this.skipTimer <= 0) {
+            this.turnIdx = (this.turnIdx + 1) % this.players.length;
+            this.phase = 'roll'; this.statusMsg = '';
+            if (this.players[this.turnIdx].isAi) this.aiT = 0.45;
+            this._hud();
           }
           return;
         }
@@ -1479,7 +1591,7 @@
         }
         const offsets = [[-6,-6],[6,-6],[-6,6],[6,6]];
         this.players.forEach((pl, i) => {
-          let pt = this._sqCenter(pl.pos), off = offsets[i], scale = 1, liftY = 0;
+          let pt = this._sqCenter(pl.pos, pl.id), off = pl.pos === 0 ? [0,0] : offsets[i], scale = 1, liftY = 0;
           if (this.hop && this.hop.pl.id === pl.id) {
             const u = clamp(this.hop.t / this.hop.dur, 0, 1), a = this._sqCenter(this.hop.fromSq), b = this._sqCenter(this.hop.toSq), arc = Math.sin(u * Math.PI);
             pt = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
@@ -1494,7 +1606,7 @@
         const cur = this.players[this.turnIdx], db = this.diceBox;
         drawDice(ctx, db.x, db.y, db.size, this.dice, this.phase === 'rolling', PLAYER_COLORS[cur.colorKey].hex);
         ctx.fillStyle = '#f8fafc'; ctx.font = '800 15px Inter, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        ctx.fillText(this.phase === 'rolling' ? 'Rolling...' : `${PLAYER_COLORS[cur.colorKey].name}: Click to Roll`, db.x + db.size * 0.75, db.y);
+        ctx.fillText(this.statusMsg || (this.phase === 'rolling' ? 'Rolling...' : `${PLAYER_COLORS[cur.colorKey].name}: Click to Roll`), db.x + db.size * 0.75, db.y);
         this.fx.draw(ctx);
       }
     }
@@ -1753,27 +1865,27 @@
     }
 
     class MemoryGame {
-      constructor(ctx, cb, opts) { this.ctx = ctx; this.cb = cb; this.mode = opts.mode || 'ai'; this.diff = opts.difficulty || 'normal'; this.w = 800; this.h = 600; this.reset(); }
+      constructor(ctx, cb, opts) { this.ctx = ctx; this.cb = cb; this.mode = opts.mode || 'ai'; this.diff = opts.difficulty || 'normal'; this.gridSize = opts.gridSize || '4x4'; this.cols = this.gridSize === '6x4' ? 6 : 4; this.rows = 4; this.pairs = (this.cols * this.rows) / 2; this.w = 800; this.h = 600; this.reset(); }
       reset() {
         const pool = Array.from({ length: 99 }, (_, i) => i + 1);
         for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
-        const chosen = pool.slice(0, 8), deck = chosen.concat(chosen);
+        const chosen = pool.slice(0, this.pairs), deck = chosen.concat(chosen);
         for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
         const cmap = new Map(); chosen.forEach((v, idx) => cmap.set(v, idx));
         this.cards = deck.map(v => ({ v, ci: cmap.get(v), open: false, matched: false }));
         this.first = null; this.second = null; this.lock = 0; this.turn = 1; this.scores = [0, 0]; this.moves = 0; this.aiMem = new Map(); this.aiTimer = 0; this.finished = false;
         this._comp(); this._hud();
       }
-      _comp() { const s = clamp(Math.min(this.w, this.h) * 0.78, 220, 440); this.br = { x: (this.w - s) * 0.5, y: (this.h - s) * 0.5, s, cell: s / 4 }; }
+      _comp() { const cell = clamp(Math.min((this.w - 40) / this.cols, (this.h - 40) / this.rows), 44, 108); this.br = { x: (this.w - cell * this.cols) * 0.5, y: (this.h - cell * this.rows) * 0.5, w: cell * this.cols, h: cell * this.rows, cell }; }
       resize(w, h) { this.w = w; this.h = h; this._comp(); }
       _hud() {
-        if (this.mode === 'solo') this.cb.updateHud([{ label: 'Pairs', value: `${this.scores[0]}/8` }, { label: 'Moves', value: String(this.moves) }]);
+        if (this.mode === 'solo') this.cb.updateHud([{ label: 'Pairs', value: `${this.scores[0]}/${this.pairs}` }, { label: 'Moves', value: String(this.moves) }]);
         else this.cb.updateHud([{ label: 'P1', value: String(this.scores[0]) }, { label: 'Turn', value: this.finished ? 'Done' : (this.turn === 1 ? 'P1' : (this.mode === 'ai' ? 'AI' : 'P2')) }, { label: this.mode === 'ai' ? 'AI' : 'P2', value: String(this.scores[1]) }]);
       }
       onPointerDown(x, y) {
         if (this.finished || this.lock > 0 || (this.mode === 'ai' && this.turn === 2)) return;
         const c = Math.floor((x - this.br.x) / this.br.cell), r = Math.floor((y - this.br.y) / this.br.cell);
-        if (c >= 0 && c < 4 && r >= 0 && r < 4) this._flip(r * 4 + c);
+        if (c >= 0 && c < this.cols && r >= 0 && r < this.rows) this._flip(r * this.cols + c);
       }
       _flip(idx) {
         const card = this.cards[idx]; if (card.open || card.matched) return;
@@ -1783,13 +1895,32 @@
         if (a.v === b.v) {
           a.matched = b.matched = true; this.scores[this.turn - 1]++; this.first = null; AudioSys.pop(this.scores[0] + this.scores[1]);
           this._hud();
-          if (this.scores[0] + this.scores[1] === 8) {
+          if (this.scores[0] + this.scores[1] === this.pairs) {
             this.finished = true; const p1 = this.scores[0], p2 = this.scores[1], won = this.mode === 'solo' || p1 >= p2;
             const rec = Storage.saveGame('memory', g => { if (won) g.wins++; if (this.mode === 'solo' && this.moves < g.bestMoves) { g.bestMoves = this.moves; return true; } return false; });
             if (won) AudioSys.win(); else AudioSys.lose();
             this.cb.gameOver({ title: this.mode === 'solo' ? 'Cleared!' : (p1 === p2 ? 'Draw' : (p1 > p2 ? 'Player 1 Wins' : (this.mode === 'ai' ? 'AI Wins' : 'Player 2 Wins'))), subtitle: 'Memory Match', primaryLabel: this.mode === 'solo' ? 'Moves' : 'Score', primaryVal: this.mode === 'solo' ? String(this.moves) : `${p1} - ${p2}`, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.memory.wins), isRecord: rec, summary: 'Fresh random numbers generated every game.' });
           } else if (this.mode === 'ai' && this.turn === 2) this.aiTimer = 0.5;
         } else { this.second = idx; this.lock = 0.75; }
+      }
+      _aiFlip() {
+        const closed = this.cards.map((c, i) => (c.open || c.matched) ? -1 : i).filter(i => i >= 0);
+        if (!closed.length) return;
+        if (this.diff !== 'easy' && this.first === null) {
+          for (let i = 0; i < closed.length; i++) for (let j = i + 1; j < closed.length; j++) {
+            const ci = closed[i], cj = closed[j];
+            if (this.aiMem.get(ci) && this.aiMem.get(ci) === this.aiMem.get(cj)) { this._aiTarget = cj; this._flip(ci); return; }
+          }
+        }
+        if (this.first !== null && this._aiTarget !== undefined && closed.includes(this._aiTarget)) {
+          const t = this._aiTarget; this._aiTarget = undefined; this._flip(t); return;
+        }
+        if (this.first !== null && this.diff !== 'easy') {
+          const need = this.cards[this.first].v;
+          const match = closed.find(i => this.aiMem.get(i) === need);
+          if (match !== undefined) { this._flip(match); return; }
+        }
+        this._flip(closed[Math.floor(Math.random() * closed.length)]);
       }
       update(dt) {
         if (this.lock > 0) {
@@ -1802,17 +1933,16 @@
         } else if (!this.finished && this.mode === 'ai' && this.turn === 2) {
           this.aiTimer -= dt;
           if (this.aiTimer <= 0) {
-            const closed = this.cards.map((c, i) => (c.open || c.matched) ? -1 : i).filter(i => i >= 0);
-            if (closed.length) this._flip(closed[Math.floor(Math.random() * closed.length)]);
+            this._aiFlip();
             if (this.first !== null && this.lock <= 0) this.aiTimer = 0.45;
           }
         }
       }
       render() {
         const ctx = this.ctx; ctx.fillStyle = '#060913'; ctx.fillRect(0, 0, this.w, this.h);
-        const colors = ['#38bdf8','#ec4899','#22c55e','#f59e0b','#8b5cf6','#3b82f6','#ef4444','#14b8a6'];
-        for (let i = 0; i < 16; i++) {
-          const r = Math.floor(i / 4), c = i % 4, card = this.cards[i];
+        const colors = ['#38bdf8','#ec4899','#22c55e','#f59e0b','#8b5cf6','#3b82f6','#ef4444','#14b8a6','#a855f7','#eab308','#10b981','#f43f5e'];
+        for (let i = 0; i < this.cards.length; i++) {
+          const r = Math.floor(i / this.cols), c = i % this.cols, card = this.cards[i];
           const x = this.br.x + c * this.br.cell + 6, y = this.br.y + r * this.br.cell + 6, s = this.br.cell - 12;
           ctx.fillStyle = (card.open || card.matched) ? colors[card.ci] : '#1e293b';
           ctx.strokeStyle = card.matched ? '#22c55e' : '#475569';
@@ -1882,21 +2012,51 @@
     }
 
     class HangmanGame {
-      constructor(ctx, cb) { this.ctx = ctx; this.cb = cb; this.w = 800; this.h = 600;
-        this.words = [
-          { w: 'ELEPHANT', c: 'Animal' }, { w: 'GIRAFFE', c: 'Animal' }, { w: 'PENGUIN', c: 'Animal' },
-          { w: 'PINEAPPLE', c: 'Food' }, { w: 'CHOCOLATE', c: 'Food' }, { w: 'AVOCADO', c: 'Food' },
-          { w: 'PRETORIA', c: 'City' }, { w: 'CAPETOWN', c: 'City' }, { w: 'TOKYO', c: 'City' },
-          { w: 'FOOTBALL', c: 'Sport' }, { w: 'CRICKET', c: 'Sport' }, { w: 'BASKETBALL', c: 'Sport' },
-          { w: 'KEYBOARD', c: 'Tech' }, { w: 'TELEVISION', c: 'Tech' }, { w: 'COMPUTER', c: 'Tech' }
-        ];
+      constructor(ctx, cb) {
+        this.ctx = ctx; this.cb = cb; this.w = 800; this.h = 600;
+        const bank = {
+          Animal: 'ELEPHANT GIRAFFE PENGUIN CHEETAH RHINOCEROS LEOPARD DOLPHIN KANGAROO CROCODILE FLAMINGO BUFFALO ZEBRA LION TIGER MONKEY GORILLA CHIMPANZEE HIPPOPOTAMUS OSTRICH PELICAN EAGLE FALCON PARROT PEACOCK LOBSTER OCTOPUS SHARK WHALE TURTLE TORTOISE RABBIT SQUIRREL HAMSTER HEDGEHOG RACCOON BADGER OTTER BEAVER PANTHER JAGUAR HYENA JACKAL MEERKAT BABOON GAZELLE ANTELOPE WARTHOG PORCUPINE',
+          Food: 'PINEAPPLE CHOCOLATE AVOCADO PANCAKE SPAGHETTI WATERMELON SANDWICH STRAWBERRY BILTONG CHAKALAKA POTJIEKOS CROISSANT PIZZA BURGER PASTA LASAGNA NOODLES DUMPLING OMELETTE WAFFLE MUFFIN CUPCAKE BROWNIE COOKIE BISCUIT PRETZEL POPCORN PEANUT ALMOND CASHEW WALNUT BANANA ORANGE MANGO PAPAYA GUAVA APRICOT PEACH CHERRY BLUEBERRY RASPBERRY COCONUT TOMATO POTATO ONION GARLIC CARROT SPINACH BROCCOLI CABBAGE',
+          Country: 'SOUTHAFRICA BOTSWANA NAMIBIA ZIMBABWE MOZAMBIQUE ZAMBIA KENYA NIGERIA GHANA ETHIOPIA EGYPT MOROCCO TANZANIA UGANDA RWANDA SENEGAL ANGOLA PORTUGAL SPAIN FRANCE ITALY GERMANY ENGLAND SCOTLAND IRELAND SWEDEN NORWAY FINLAND DENMARK POLAND GREECE TURKEY BRAZIL ARGENTINA COLOMBIA MEXICO CANADA JAMAICA JAPAN CHINA INDIA KOREA THAILAND VIETNAM INDONESIA AUSTRALIA NEWZEALAND',
+          City: 'PRETORIA JOHANNESBURG CAPETOWN DURBAN BLOEMFONTEIN POLOKWANE NELSPRUIT KIMBERLEY GQEBERHA SOWETO NAIROBI KAMPALA KIGALI LAGOS ABUJA ACCRA CAIRO CASABLANCA HARARE GABORONE WINDHOEK MAPUTO LUSAKA TOKYO KYOTO OSAKA SEOUL BEIJING SHANGHAI MUMBAI DELHI BANGKOK SINGAPORE SYDNEY MELBOURNE LONDON PARIS ROME MADRID LISBON BERLIN MUNICH VIENNA PRAGUE ATHENS ISTANBUL DUBAI TORONTO MIAMI',
+          Sport: 'FOOTBALL CRICKET BASKETBALL ATHLETICS SWIMMING VOLLEYBALL MARATHON BADMINTON BOXING TENNIS CYCLING RUGBY NETBALL HOCKEY BASEBALL SOFTBALL GOLF BOWLING ARCHERY FENCING WRESTLING JUDO KARATE TAEKWONDO GYMNASTICS SKATING SKIING SURFING ROWING SAILING DIVING SPRINTING HURDLES JAVELIN DISCUS SHOTPUT TRIATHLON HANDBALL SQUASH SNOOKER DARTS CHESS',
+          Tech: 'KEYBOARD TELEVISION COMPUTER SMARTPHONE SATELLITE BLUETOOTH MICROPHONE HEADPHONES BATTERY INTERNET DOWNLOAD UPLOAD CONTROLLER MONITOR PRINTER SCANNER ROUTER MODEM SERVER DATABASE SOFTWARE HARDWARE BROWSER WEBSITE PASSWORD FIREWALL NETWORK WIRELESS CHARGER SPEAKER WEBCAM PROJECTOR CONSOLE JOYSTICK TABLET LAPTOP DESKTOP PROCESSOR MEMORY STORAGE PIXEL SCREEN CAMERA SENSOR',
+          Nature: 'MOUNTAIN WATERFALL RAINBOW VOLCANO LIGHTNING SUNRISE SUNSET OCEAN FOREST DIAMOND GALAXY TORNADO DESERT RIVER VALLEY CANYON GLACIER ISLAND PENINSULA LAGOON MEADOW PRAIRIE SAVANNA JUNGLE WETLAND SWAMP CLIFF CAVE BOULDER PEBBLE CRYSTAL MINERAL VOLCANIC HORIZON ECLIPSE METEOR COMET PLANET ASTEROID NEBULA',
+          Music: 'GUITAR TRUMPET DRUMMER CONCERT MELODY KEYBOARDIST SAXOPHONE VIOLIN CELLO FLUTE CLARINET TROMBONE PIANO ACCORDION HARMONICA BANJO UKULELE MANDOLIN TAMBOURINE CYMBALS MARIMBA XYLOPHONE ORCHESTRA SYMPHONY CHORUS HARMONY RHYTHM TEMPO LYRICS ALBUM STUDIO',
+          Job: 'ASTRONAUT ARCHITECT ENGINEER FIREFIGHTER JOURNALIST MECHANIC SCIENTIST DOCTOR NURSE SURGEON DENTIST PHARMACIST TEACHER PROFESSOR LAWYER JUDGE POLICE PARAMEDIC PILOT CAPTAIN SAILOR CHEF BAKER WAITER BARISTA FARMER GARDENER CARPENTER PLUMBER ELECTRICIAN PAINTER SCULPTOR PHOTOGRAPHER DESIGNER PROGRAMMER ACCOUNTANT BANKER MANAGER DIRECTOR',
+          Object: 'UMBRELLA BACKPACK SUNGLASSES CALENDAR PASSPORT TELESCOPE SUITCASE FLASHLIGHT COMPASS LANTERN BLANKET PILLOW MATTRESS CURTAIN CARPET MIRROR CLOCK WATCH WALLET PURSE KEYCHAIN SCISSORS STAPLER ENVELOPE NOTEBOOK TEXTBOOK PENCIL MARKER ERASER RULER HAMMER WRENCH SCREWDRIVER LADDER BUCKET BROOM MOP SPONGE TOWEL BOTTLE KETTLE TOASTER BLENDER',
+          Place: 'HOSPITAL AIRPORT STADIUM LIBRARY UNIVERSITY RESTAURANT CINEMA SUPERMARKET PHARMACY BAKERY BUTCHER MUSEUM GALLERY THEATER CASINO HOTEL MOTEL HARBOR STATION GARAGE FACTORY WAREHOUSE OFFICE SCHOOL COLLEGE CHURCH TEMPLE MOSQUE PARK GARDEN ZOO AQUARIUM',
+          Vehicle: 'AIRPLANE HELICOPTER SUBMARINE MOTORCYCLE BICYCLE SCOOTER TRACTOR AMBULANCE FIRETRUCK BULLDOZER EXCAVATOR FORKLIFT CARAVAN TRAILER MINIBUS TAXI TRAIN TRAMWAY SUBWAY FERRY YACHT SPEEDBOAT KAYAK CANOE ROCKET SPACESHIP',
+          Clothing: 'JACKET SWEATER HOODIE TSHIRT TROUSERS JEANS SHORTS SKIRT DRESS BLAZER OVERCOAT RAINCOAT SNEAKERS SANDALS BOOTS SLIPPERS SOCKS GLOVES SCARF BEANIE BASEBALLCAP BELT NECKTIE PAJAMAS',
+          Weather: 'THUNDERSTORM HURRICANE BLIZZARD MONSOON DROUGHT HEATWAVE FROSTBITE HAILSTONE SNOWFLAKE RAINDROP DRIZZLE BREEZE GALE CYCLONE HUMIDITY FORECAST BAROMETER THERMOMETER'
+        };
+        this.words = [];
+        for (const [cat, list] of Object.entries(bank)) {
+          for (const w of list.split(' ')) this.words.push({ w, c: cat });
+        }
+        this.bag = [];
         this.reset();
       }
-      reset() { const pick = this.words[Math.floor(Math.random() * this.words.length)]; this.word = pick.w; this.hint = pick.c; this.guessed = new Set(); this.wrong = 0; this.fin = false; this._comp(); this._hud(); }
+      reset() {
+        if (!this.bag.length) {
+          this.bag = [...this.words];
+          for (let i = this.bag.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [this.bag[i], this.bag[j]] = [this.bag[j], this.bag[i]];
+          }
+        }
+        const pick = this.bag.pop();
+        this.word = pick.w; this.hint = pick.c; this.guessed = new Set(); this.wrong = 0; this.fin = false;
+        this._comp(); this._hud();
+      }
       _comp() {
-        const kw = clamp(this.w - 40, 280, 620), bw = (kw - 10 * 6) / 7, bh = 42;
+        const kw = clamp(this.w - 40, 280, 620), bw = (kw - 10 * 6) / 7, bh = this.h < 480 ? 34 : 42;
         this.keys = [];
-        for (let i = 0; i < 26; i++) { const r = Math.floor(i / 7), c = i % 7; this.keys.push({ ch: String.fromCharCode(65 + i), x: (this.w - kw) * 0.5 + c * (bw + 8), y: this.h - 210 + r * (bh + 8), w: bw, h: bh }); }
+        const startY = this.h - (bh + 8) * 4 - 16;
+        for (let i = 0; i < 26; i++) {
+          const r = Math.floor(i / 7), c = i % 7;
+          this.keys.push({ ch: String.fromCharCode(65 + i), x: (this.w - kw) * 0.5 + c * (bw + 8), y: startY + r * (bh + 8), w: bw, h: bh });
+        }
       }
       resize(w, h) { this.w = w; this.h = h; this._comp(); }
       _hud() { this.cb.updateHud([{ label: 'Hint', value: this.hint }, { label: 'Lives', value: `${6 - this.wrong}/6` }]); }
@@ -1909,7 +2069,7 @@
           if (won || this.wrong >= 6) {
             this.fin = true; Storage.saveGame('hangman', g => { won ? g.wins++ : g.losses++; return false; });
             if (won) AudioSys.win(); else AudioSys.lose();
-            this.cb.gameOver({ title: won ? 'Word Solved!' : 'Out of Lives', subtitle: 'Hangman', primaryLabel: 'Word', primaryVal: this.word, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.hangman.wins), isRecord: false, summary: won ? 'Nice!' : `The word was ${this.word}.` });
+            this.cb.gameOver({ title: won ? 'Word Solved!' : 'Out of Lives', subtitle: 'Cyber Hangman', primaryLabel: 'Word', primaryVal: this.word, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.hangman.wins), isRecord: false, summary: won ? 'Nice!' : `The word was ${this.word}.` });
           }
           return;
         }
@@ -1917,18 +2077,25 @@
       update() {}
       render() {
         const ctx = this.ctx; ctx.fillStyle = '#060913'; ctx.fillRect(0, 0, this.w, this.h);
-        const gx = this.w * 0.5 - 60, gy = 40;
+        const gx = this.w * 0.5 - 60, gy = this.h < 480 ? 18 : 38;
+        const gScale = this.h < 480 ? 0.75 : 1;
+        ctx.save(); ctx.translate(gx, gy); ctx.scale(gScale, gScale);
         ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.moveTo(gx - 30, gy + 130); ctx.lineTo(gx + 30, gy + 130); ctx.moveTo(gx, gy + 130); ctx.lineTo(gx, gy); ctx.lineTo(gx + 60, gy); ctx.lineTo(gx + 60, gy + 20); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(-30, 130); ctx.lineTo(30, 130); ctx.moveTo(0, 130); ctx.lineTo(0, 0); ctx.lineTo(60, 0); ctx.lineTo(60, 20); ctx.stroke();
         ctx.strokeStyle = '#ef4444';
-        if (this.wrong >= 1) { ctx.beginPath(); ctx.arc(gx + 60, gy + 34, 14, 0, Math.PI * 2); ctx.stroke(); }
-        if (this.wrong >= 2) { ctx.beginPath(); ctx.moveTo(gx + 60, gy + 48); ctx.lineTo(gx + 60, gy + 90); ctx.stroke(); }
-        if (this.wrong >= 3) { ctx.beginPath(); ctx.moveTo(gx + 60, gy + 58); ctx.lineTo(gx + 40, gy + 76); ctx.stroke(); }
-        if (this.wrong >= 4) { ctx.beginPath(); ctx.moveTo(gx + 60, gy + 58); ctx.lineTo(gx + 80, gy + 76); ctx.stroke(); }
-        if (this.wrong >= 5) { ctx.beginPath(); ctx.moveTo(gx + 60, gy + 90); ctx.lineTo(gx + 44, gy + 115); ctx.stroke(); }
-        if (this.wrong >= 6) { ctx.beginPath(); ctx.moveTo(gx + 60, gy + 90); ctx.lineTo(gx + 76, gy + 115); ctx.stroke(); }
-        ctx.fillStyle = '#fff'; ctx.font = '800 28px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText([...this.word].map(c => this.guessed.has(c) ? c : '_').join(' '), this.w * 0.5, this.h - 255);
+        if (this.wrong >= 1) { ctx.beginPath(); ctx.arc(60, 34, 14, 0, Math.PI * 2); ctx.stroke(); }
+        if (this.wrong >= 2) { ctx.beginPath(); ctx.moveTo(60, 48); ctx.lineTo(60, 90); ctx.stroke(); }
+        if (this.wrong >= 3) { ctx.beginPath(); ctx.moveTo(60, 58); ctx.lineTo(40, 76); ctx.stroke(); }
+        if (this.wrong >= 4) { ctx.beginPath(); ctx.moveTo(60, 58); ctx.lineTo(80, 76); ctx.stroke(); }
+        if (this.wrong >= 5) { ctx.beginPath(); ctx.moveTo(60, 90); ctx.lineTo(44, 115); ctx.stroke(); }
+        if (this.wrong >= 6) { ctx.beginPath(); ctx.moveTo(60, 90); ctx.lineTo(76, 115); ctx.stroke(); }
+        ctx.restore();
+
+        const wordY = (this.keys[0]?.y || (this.h - 210)) - 34;
+        const fontSize = clamp(Math.floor((this.w - 36) / (this.word.length * 1.45)), 16, 30);
+        ctx.fillStyle = '#fff'; ctx.font = `800 ${fontSize}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText([...this.word].map(c => this.guessed.has(c) ? c : '_').join(' '), this.w * 0.5, wordY);
+
         for (const k of this.keys) {
           const used = this.guessed.has(k.ch), good = used && this.word.includes(k.ch);
           ctx.fillStyle = used ? (good ? '#15803d' : '#7f1d1d') : '#1e293b';
@@ -1941,14 +2108,14 @@
     /* ==================== 8. REGISTRY & CONTROLLER ==================== */
     const GAMES = [
       { id: 'chess', title: 'CLASSIC CHESS', cat: 'board', multi: true, catLabel: 'Strategy • 1P/2P', desc: 'Full 8×8 Chess with castling, en passant, promotion, checkmate, and 4 AI difficulty tiers.', obj: 'Checkmate your opponent’s King.', ctrls: ['Click any piece to see legal moves, then click a highlighted square to move.'], rules: 'Includes Castling, En Passant, Pawn Promotion to Queen, and Stalemate.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','medium','hard','extreme'], make: (c, cb, o) => new ChessGame(c, cb, o) },
-      { id: 'ludo', title: 'CLASSIC LUDO', cat: 'board', multi: true, hasColors: true, catLabel: '2–4 Players', desc: 'Big readable board in Blue, Red, Green & Yellow with animated rolling dice and AI or 4P couch play.', obj: 'Race all 4 of your tokens around the board into the center home.', ctrls: ['Click anywhere to roll the animated dice, then click a highlighted token to move.'], rules: 'Ludo King rules: Roll 6 to leave base. Bonus roll on 6, capture, or entering Home. Three 6s in a row forfeit your turn. ★ squares & Start squares are safe.', modes: [{id:'ai-2',label:'1P vs 1 AI',pc:2,m:'ai'},{id:'ai-4',label:'1P vs 3 AI',pc:4,m:'ai'},{id:'2p',label:'2P Local',pc:2,m:'2p'},{id:'3p',label:'3P Local',pc:3,m:'2p'},{id:'4p',label:'4P Local',pc:4,m:'2p'}], diffs: null, make: (c, cb, o) => new LudoGame(c, cb, o) },
-      { id: 'snakes', title: 'SNAKES & LADDERS', cat: 'board', multi: true, hasColors: true, catLabel: '2–4 Players', desc: 'Clear 1–100 numbered board with real ladders, curved snakes, animated dice, and 1–4 players.', obj: 'Be the first player to reach square 100.', ctrls: ['Click anywhere on screen to roll the animated dice.'], rules: 'Land on a ladder base to climb up; land on a snake head to slide down.', modes: [{id:'ai-2',label:'1P vs AI',pc:2,m:'ai'},{id:'ai-4',label:'1P vs 3 AI',pc:4,m:'ai'},{id:'2p',label:'2P Local',pc:2,m:'2p'},{id:'3p',label:'3P Local',pc:3,m:'2p'},{id:'4p',label:'4P Local',pc:4,m:'2p'}], diffs: null, make: (c, cb, o) => new SnakesGame(c, cb, o) },
+      { id: 'ludo', title: 'CLASSIC LUDO', cat: 'board', multi: true, hasColors: true, catLabel: '2–4 Players', desc: 'Big readable board in Blue, Red, Green & Yellow with animated rolling dice and AI or 4P couch play.', obj: 'Race all 4 of your tokens around the board into the center home.', ctrls: ['On your turn, the dice appears in your corner—click the dice or your colored corner base (or press 1/2/3/4) to roll, then click a glowing token to move.'], rules: 'Ludo King rules: Roll 6 to leave base. Bonus roll on 6, capture, or entering Home. Three 6s in a row forfeit your turn. ★ squares & Start squares are safe.', modes: [{id:'ai-2',label:'1P vs 1 AI',pc:2,m:'ai'},{id:'ai-4',label:'1P vs 3 AI',pc:4,m:'ai'},{id:'2p',label:'2P Local',pc:2,m:'2p'},{id:'3p',label:'3P Local',pc:3,m:'2p'},{id:'4p',label:'4P Local',pc:4,m:'2p'}], diffs: null, make: (c, cb, o) => new LudoGame(c, cb, o) },
+      { id: 'snakes', title: 'SNAKES & LADDERS', cat: 'board', multi: true, hasColors: true, catLabel: '2–4 Players', desc: 'Clear 1–100 numbered board with real ladders, curved snakes, animated dice, and 1–4 players.', obj: 'Be the first player to reach square 100.', ctrls: ['Click anywhere on screen to roll the animated dice.'], rules: 'Roll a 6 to enter Square 1 from outside. Rolling a 6 gives a bonus roll. Landing on an opponent knocks them off the board!', modes: [{id:'ai-2',label:'1P vs AI',pc:2,m:'ai'},{id:'ai-4',label:'1P vs 3 AI',pc:4,m:'ai'},{id:'2p',label:'2P Local',pc:2,m:'2p'},{id:'3p',label:'3P Local',pc:3,m:'2p'},{id:'4p',label:'4P Local',pc:4,m:'2p'}], diffs: null, make: (c, cb, o) => new SnakesGame(c, cb, o) },
       { id: 'draughts', title: 'CLASSIC DRAUGHTS', cat: 'board', multi: true, catLabel: 'Board • 1P/2P', desc: '8×8 checkers/draughts with optional captures, no hint spoilers, and King crowns.', obj: 'Capture all opponent pieces or block all legal moves.', ctrls: ['Click any of your pieces, then click a highlighted diagonal square.'], rules: 'Captures are optional—move whichever piece you want. Reach the far row to crown a King.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','normal','hard'], make: (c, cb, o) => new DraughtsGame(c, cb, o) },
       { id: 'connect4', title: 'CONNECT 4', cat: 'board', multi: true, catLabel: 'Board • 1P/2P', desc: 'Drop Red & Yellow discs into a 7×6 grid. Beat the AI or challenge a friend.', obj: 'Connect 4 discs in a row.', ctrls: ['Click any column to drop your disc.'], rules: 'Horizontal, vertical, or diagonal lines of 4 win.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','normal','hard'], make: (c, cb, o) => new Connect4Game(c, cb, o) },
       { id: 'ricochet', title: 'NEON RICOCHET', cat: 'sports', catLabel: 'Aim & Arcade', desc: 'Aim a laser sight at your own pace and launch bouncing orbs to shatter numbered blocks.', obj: 'Clear waves of blocks before they reach the bottom.', ctrls: ['Aim with cursor and click OK to fire.'], rules: 'Every 2 waves adds another orb to your volley.', modes: null, diffs: null, make: (c, cb) => new RicochetGame(c, cb) },
-      { id: 'memory', title: 'MEMORY MATRIX', cat: 'classic', multi: true, catLabel: 'Memory • 1P/2P', desc: 'Flip tiles to match 8 pairs of fresh random numbers—Solo, vs AI, or 2-Player.', obj: 'Match more pairs than your opponent.', ctrls: ['Click any two tiles to flip them over.'], rules: 'Fresh random numbers every game. Matching a pair gives you another turn.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'},{id:'solo',label:'Solo'}], diffs: ['easy','normal','hard'], make: (c, cb, o) => new MemoryGame(c, cb, o) },
+      { id: 'memory', title: 'MEMORY MATRIX', cat: 'classic', multi: true, sizes: ['4x4', '6x4'], catLabel: 'Memory • 1P/2P', desc: 'Flip tiles to match 8 pairs of fresh random numbers—Solo, vs AI, or 2-Player.', obj: 'Match more pairs than your opponent.', ctrls: ['Click any two tiles to flip them over.'], rules: 'Fresh random numbers every game. Matching a pair gives you another turn.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'},{id:'solo',label:'Solo'}], diffs: ['easy','normal','hard'], make: (c, cb, o) => new MemoryGame(c, cb, o) },
       { id: 'xo', title: 'XO ARENA', cat: 'board', multi: true, catLabel: 'Board • 1P/2P', desc: 'Classic Tic-Tac-Toe with unbeatable Minimax AI and 2-player mode.', obj: 'Align 3 X or O marks in a row.', ctrls: ['Click any empty square on the 3×3 grid.'], rules: 'First to 3 in a row wins.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','normal','hard'], make: (c, cb, o) => new XOGame(c, cb, o) },
-      { id: 'hangman', title: 'CYBER HANGMAN', cat: 'classic', catLabel: 'Word Game', desc: 'Guess the hidden word using a large on-screen A–Z keyboard.', obj: 'Reveal the hidden word before 6 wrong guesses.', ctrls: ['Click any letter button on the screen.'], rules: 'Check the category hint in the top bar.', modes: null, diffs: null, make: (c, cb) => new HangmanGame(c, cb) }
+      { id: 'hangman', title: 'CYBER HANGMAN', cat: 'classic', catLabel: 'Word Game', desc: 'Guess from 500+ hidden words across 14 categories using a large on-screen A–Z keyboard.', obj: 'Reveal the hidden word before 6 wrong guesses.', ctrls: ['Click any letter button on the screen.'], rules: 'Check the category hint in the top bar.', modes: null, diffs: null, make: (c, cb) => new HangmanGame(c, cb) }
     ];
 
     function drawThumb(canvas, id) {
@@ -1979,7 +2146,7 @@
       }
     }
 
-    let activeCat = 'all', selGame = null, selMode = 'ai', selPlayerCount = 2, selDiff = 'medium';
+    let activeCat = 'all', selGame = null, selMode = 'ai', selPlayerCount = 2, selDiff = 'medium', selSize = '4x4';
     let selColors = ['red', 'blue', 'green', 'yellow'];
     let activeGame = null, gameState = 'home', rafId = null, lastT = 0;
 
@@ -2091,6 +2258,16 @@
       if (!inGame) renderColorPickers(g, selMode === 'ai' ? 1 : selPlayerCount);
       else el('inst-colors-group').classList.add('hidden');
 
+      const sg = el('inst-size-group'), so = el('inst-size-options'); so.textContent = '';
+      if (g.sizes && !inGame) {
+        sg.classList.remove('hidden'); selSize = g.sizes[0];
+        for (const sz of g.sizes) {
+          const b = document.createElement('button'); b.className = `seg-btn${sz === selSize ? ' active' : ''}`; b.textContent = sz === '4x4' ? '4×4 (8 Pairs)' : '6×4 (12 Pairs)';
+          b.addEventListener('click', () => { AudioSys.click(); selSize = sz; [...so.children].forEach(x => x.classList.remove('active')); b.classList.add('active'); });
+          so.appendChild(b);
+        }
+      } else sg.classList.add('hidden');
+
       const dg = el('inst-diff-group'), do_ = el('inst-diff-options'); do_.textContent = '';
       if (g.diffs && !inGame) {
         dg.classList.toggle('hidden', g.modes && selMode !== 'ai');
@@ -2113,7 +2290,8 @@
       el('hud-game-title').textContent = selGame.title; el('pause-title').textContent = selGame.title;
       Storage.recordPlay(selGame.id);
       const canvas = el('game-canvas'), ctx = canvas.getContext('2d');
-      activeGame = selGame.make(ctx, { updateHud: renderHud, gameOver: showOver }, { mode: selMode, playerCount: selPlayerCount, difficulty: selDiff, colors: [...selColors] });
+      el('btn-hud-undo').classList.toggle('hidden', selGame.id !== 'chess');
+      activeGame = selGame.make(ctx, { updateHud: renderHud, gameOver: showOver }, { mode: selMode, playerCount: selPlayerCount, difficulty: selDiff, colors: [...selColors], gridSize: selSize });
       resizeCanvas(); canvas.focus();
       gameState = 'playing'; lastT = performance.now();
       if (rafId) cancelAnimationFrame(rafId);
@@ -2219,6 +2397,8 @@
 
       const cv = el('game-canvas');
       const coords = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+      el('btn-hud-undo').addEventListener('click', () => { if (gameState === 'playing' && activeGame?.undo) activeGame.undo(); });
+      window.addEventListener('keydown', e => { if (gameState === 'playing' && activeGame?.onKeyDown) activeGame.onKeyDown(e); });
       cv.addEventListener('pointerdown', e => { AudioSys.unlock(); if (gameState === 'playing' && activeGame) { const p = coords(e); activeGame.onPointerDown?.(p.x, p.y); } });
       window.addEventListener('pointermove', e => { if (gameState === 'playing' && activeGame) { const p = coords(e); activeGame.onPointerMove?.(p.x, p.y); } });
       window.addEventListener('resize', () => { if (activeGame) resizeCanvas(); });
