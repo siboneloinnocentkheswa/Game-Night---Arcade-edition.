@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -314,9 +315,9 @@
 
       <section>
         <div class="section-header">
-          <h2 class="section-title">TV Game Library (11)</h2>
+          <h2 class="section-title">TV Game Library (10)</h2>
           <div class="filter-pills" id="category-filters">
-            <button class="pill active" data-category="all">All (11)</button>
+            <button class="pill active" data-category="all">All (10)</button>
             <button class="pill" data-category="board">Board &amp; Strategy</button>
             <button class="pill" data-category="party">Party &amp; Family</button>
             <button class="pill" data-category="sports">Aim &amp; Sports</button>
@@ -388,6 +389,11 @@
           <h4>AI Difficulty</h4>
           <div class="segmented" id="inst-diff-options"></div>
         </div>
+        <div class="info-block hidden" id="inst-resume-block" style="border-color: rgba(16,185,129,0.5); background: rgba(16,185,129,0.08);">
+          <h4 style="color:#34d399;">Saved Match Found</h4>
+          <p id="inst-resume-text" style="margin-bottom:8px;">You have an unfinished game saved. Pick up right where you left off!</p>
+          <button class="btn-primary" id="btn-inst-resume" style="background:linear-gradient(135deg,#10b981,#059669); width:100%;">Resume Saved Game</button>
+        </div>
         <div class="modal-actions">
           <button class="btn-secondary" id="btn-inst-cancel">Back</button>
           <button class="btn-primary" id="btn-inst-start">Start Game</button>
@@ -425,6 +431,7 @@
         </div>
         <p id="go-summary" style="font-size:0.92rem; color:var(--text-secondary); text-align:center;"></p>
         <div class="modal-actions">
+          <button class="btn-primary hidden" id="btn-go-continue" style="background:linear-gradient(135deg,#10b981,#059669);">Continue Playing</button>
           <button class="btn-secondary" id="btn-go-exit">Return to Lounge</button>
           <button class="btn-primary" id="btn-go-restart">Play Again</button>
         </div>
@@ -575,8 +582,7 @@
             memory: { wins: 0, bestMoves: 99, played: 0 },
             xo: { wins: 0, losses: 0, draws: 0, played: 0 },
             hangman: { wins: 0, losses: 0, played: 0 },
-            wordrush: { wins: 0, bestScore: 0, played: 0 },
-            emojicharades: { wins: 0, bestScore: 0, played: 0 }
+            wordrush: { wins: 0, bestScore: 0, played: 0 }
           }
         }
       });
@@ -603,6 +609,7 @@
             }
           }
           if (raw.decks && typeof raw.decks === 'object') state.decks = raw.decks;
+          if (raw.sessions && typeof raw.sessions === 'object') state.sessions = raw.sessions;
         }
       } catch (_) { state = def(); }
 
@@ -620,6 +627,9 @@
         saveGame(id, fn) { const rec = fn(state.stats.games[id]); save(); return Boolean(rec); },
         getDeck(name) { return (state.decks && Array.isArray(state.decks[name])) ? state.decks[name] : null; },
         setDeck(name, arr) { if (!state.decks) state.decks = {}; state.decks[name] = arr; save(); },
+        getSession(id) { return (state.sessions && state.sessions[id]) ? state.sessions[id] : null; },
+        saveSession(id, data) { if (!state.sessions) state.sessions = {}; state.sessions[id] = data; save(); },
+        clearSession(id) { if (state.sessions && state.sessions[id]) { delete state.sessions[id]; save(); } },
         resetAll() { const s = state.settings; state = def(); state.settings = s; save(); }
       };
     })();
@@ -1054,6 +1064,10 @@
       }
       render() {
         const ctx = this.ctx; ctx.fillStyle = '#060913'; ctx.fillRect(0, 0, this.w, this.h);
+        const bw = clamp(this.w - 60, 200, 420), bx = (this.w - bw) * 0.5;
+        ctx.fillStyle = '#1e293b'; ctx.beginPath(); ctx.roundRect(bx, 10, bw, 10, 5); ctx.fill();
+        ctx.fillStyle = this.timeLeft <= 10 ? '#ef4444' : '#38bdf8';
+        ctx.beginPath(); ctx.roundRect(bx, 10, bw * clamp(this.timeLeft / 45, 0, 1), 10, 5); ctx.fill();
         const br = this.br;
         // Tournament wood frame
         ctx.fillStyle = '#4a2c16';
@@ -1109,8 +1123,24 @@
         }
         this.fx.draw(ctx);
       }
+      exportState() {
+        return {
+          opts: { mode: this.mode, difficulty: this.diff },
+          b: this.b, turn: this.turn, castle: this.castle, ep: this.ep,
+          halfMove: this.halfMove, lastMove: this.lastMove, captured: this.captured,
+          inCheck: this.inCheck, sessionScore: this.sessionScore
+        };
+      }
+      importState(s) {
+        if (!s || !s.b) return;
+        this.b = s.b; this.turn = s.turn || 'w'; this.castle = s.castle || this.castle;
+        this.ep = s.ep || null; this.halfMove = s.halfMove || 0; this.lastMove = s.lastMove || null;
+        this.captured = s.captured || { w: [], b: [] }; this.inCheck = Boolean(s.inCheck);
+        if (s.sessionScore) this.sessionScore = s.sessionScore;
+        this.selected = null; this.legalForSel = []; this.pendingPromo = null; this.fin = false;
+        this._hud();
+      }
     }
-
     /* ==================== 4. GAME 02: CLASSIC LUDO (Ludo King Rules + Bouncing Hop + Glow) ==================== */
     class LudoGame {
       constructor(ctx, cb, opts) {
@@ -1142,8 +1172,9 @@
       reset() {
         const seatIndices = this.playerCount === 2 ? [0, 2] : (this.playerCount === 3 ? [0, 1, 2] : [0, 1, 2, 3]);
         this.players = seatIndices.map((seat, i) => ({
-          id: i, seat, colorKey: this.colors[i], isAi: this.mode === 'ai' && i > 0, tokens: [-1, -1, -1, -1]
+          id: i, seat, colorKey: this.colors[i], isAi: this.mode === 'ai' && i > 0, tokens: [-1, -1, -1, -1], finished: false
         }));
+        this.winnersOrder = [];
         this.turnIdx = 0; this.dice = 1; this.rollAnim = 0; this.consecSixes = 0; this.turnLock = 0;
         this.phase = 'roll'; // 'roll' | 'rolling' | 'move' | 'hopping' | 'skip'
         this.hop = null; this.hoverToken = -1; this.skipTimer = 0; this.statusMsg = '';
@@ -1210,8 +1241,12 @@
         this._hud();
       }
       _advanceTurn() {
-        this.consecSixes = 0; this.turnLock = 0.8;
-        this.turnIdx = (this.turnIdx + 1) % this.players.length;
+        for (let step = 0; step < this.players.length; step++) {
+          this.turnIdx = (this.turnIdx + 1) % this.players.length;
+          if (!this.players[this.turnIdx].finished) break;
+        }
+        this.consecSixes = 0;
+        this.turnLock = 0.8;
         this.phase = 'roll'; this.statusMsg = ''; this.hoverToken = -1;
         if (this.players[this.turnIdx].isAi) this.aiT = 0.45;
         this._hud();
@@ -1252,13 +1287,35 @@
             }
           }
         }
-        if (pl.tokens.every(p => p === 56)) {
-          this.finished = true; this.fx.celebrate(this.w, this.h);
-          const won = !pl.isAi && pl.id === 0;
-          if (this.mode === 'ai') Storage.saveGame('ludo', g => { won ? g.wins++ : g.losses++; return false; });
-          if (won || this.mode !== 'ai') AudioSys.win(); else AudioSys.lose();
-          this.cb.gameOver({ title: `${cName} Wins!`, subtitle: 'Classic Ludo', primaryLabel: 'Winner', primaryVal: cName, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.ludo.wins), isRecord: false, summary: 'All 4 tokens reached the center home.' });
-          return;
+        if (pl.tokens.every(p => p === 56) && !pl.finished) {
+          pl.finished = true;
+          this.winnersOrder.push(pl.id);
+          this.fx.celebrate(this.w, this.h);
+          const remaining = this.players.filter(p => !p.finished);
+          const ord = ['1st', '2nd', '3rd', '4th'];
+          const place = ord[this.winnersOrder.length - 1] || `${this.winnersOrder.length}th`;
+          if (remaining.length <= 1) {
+            this.finished = true;
+            const won = this.winnersOrder[0] === 0 && !this.players[0].isAi;
+            if (this.mode === 'ai') Storage.saveGame('ludo', g => { won ? g.wins++ : g.losses++; return false; });
+            if (won || this.mode !== 'ai') AudioSys.win(); else AudioSys.lose();
+            const standings = this.winnersOrder.map((id, i) => `${ord[i]}: ${PLAYER_COLORS[this.players[id].colorKey].name}`);
+            if (remaining.length === 1) standings.push(`Last: ${PLAYER_COLORS[remaining[0].colorKey].name}`);
+            const firstName = PLAYER_COLORS[this.players[this.winnersOrder[0]].colorKey].name;
+            this.cb.gameOver({ title: `${firstName} Wins!`, subtitle: 'Classic Ludo', primaryLabel: '1st Place', primaryVal: firstName, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.ludo.wins), isRecord: false, summary: standings.join(' • ') });
+            return;
+          } else {
+            AudioSys.win();
+            const standings = this.winnersOrder.map((id, i) => `${ord[i]}: ${PLAYER_COLORS[this.players[id].colorKey].name}`).join(' • ');
+            this.cb.gameOver({
+              title: `${cName} Finishes ${place}!`, subtitle: 'Classic Ludo',
+              primaryLabel: `${place} Place`, primaryVal: cName,
+              secondaryLabel: 'Remaining', secondaryVal: `${remaining.length} Players`,
+              isRecord: false, summary: `${standings}. Continue playing for the remaining places?`,
+              onContinue: () => { this._advanceTurn(); }
+            });
+            return;
+          }
         }
         if (bonusReason) {
           this.phase = 'roll'; this.statusMsg = `${cName}: ${bonusReason} — Roll again!`;
@@ -1357,8 +1414,25 @@
         const br = this.br; ctx.fillStyle = '#f1f5f9'; ctx.fillRect(br.x, br.y, br.s, br.s);
         for (const pl of this.players) {
           const corner = this.corners[pl.seat], col = PLAYER_COLORS[pl.colorKey];
-          ctx.fillStyle = col.hex; ctx.fillRect(br.x + corner.base[1] * br.cell, br.y + corner.base[0] * br.cell, br.cell * 6, br.cell * 6);
-          ctx.fillStyle = '#f8fafc'; ctx.fillRect(br.x + (corner.base[1] + 0.8) * br.cell, br.y + (corner.base[0] + 0.8) * br.cell, br.cell * 4.4, br.cell * 4.4);
+          const bx = br.x + corner.base[1] * br.cell, by = br.y + corner.base[0] * br.cell, bs = br.cell * 6;
+          ctx.fillStyle = col.hex; ctx.fillRect(bx, by, bs, bs);
+          ctx.fillStyle = '#f8fafc'; ctx.fillRect(bx + 0.8 * br.cell, by + 0.8 * br.cell, br.cell * 4.4, br.cell * 4.4);
+          if (pl.finished) {
+            const rank = this.winnersOrder.indexOf(pl.id);
+            if (rank >= 0) {
+              const medals = ['#facc15', '#cbd5e1', '#d97706'];
+              const labels = ['1ST', '2ND', '3RD'];
+              const cx = bx + bs * 0.5, cy = by + bs * 0.5;
+              ctx.fillStyle = 'rgba(15,23,42,0.82)';
+              ctx.fillRect(bx + 0.8 * br.cell, by + 0.8 * br.cell, br.cell * 4.4, br.cell * 4.4);
+              ctx.fillStyle = medals[rank] || '#38bdf8';
+              ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 3;
+              ctx.beginPath(); ctx.arc(cx, cy, br.cell * 1.15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+              ctx.fillStyle = '#0f172a'; ctx.font = `900 ${Math.round(br.cell * 0.78)}px Inter, sans-serif`;
+              ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+              ctx.fillText(labels[rank] || `${rank + 1}TH`, cx, cy + 1);
+            }
+          }
         }
         const usedSeats = new Set(this.players.map(p => p.seat));
         for (let s = 0; s < 4; s++) if (!usedSeats.has(s)) { const b = this.corners[s].base; ctx.fillStyle = '#94a3b8'; ctx.fillRect(br.x + b[1] * br.cell, br.y + b[0] * br.cell, br.cell * 6, br.cell * 6); }
@@ -1432,6 +1506,25 @@
         ctx.fillText(this.statusMsg || (this.phase === 'rolling' ? 'Rolling...' : `${curCol.name}: Click Dice or Base to Roll`), this.w * 0.5, 22);
         this.fx.draw(ctx);
       }
+      exportState() {
+        return {
+          opts: { mode: this.mode, playerCount: this.playerCount, colors: [...this.colors] },
+          players: this.players.map(p => ({ id: p.id, seat: p.seat, colorKey: p.colorKey, isAi: p.isAi, tokens: [...p.tokens], finished: Boolean(p.finished) })),
+          winnersOrder: [...this.winnersOrder], turnIdx: this.turnIdx, dice: this.dice,
+          phase: (this.phase === 'move') ? 'move' : 'roll', consecSixes: this.consecSixes || 0
+        };
+      }
+      importState(s) {
+        if (!s || !Array.isArray(s.players)) return;
+        this.players = s.players.map(p => ({ ...p, tokens: [...p.tokens], finished: Boolean(p.finished) }));
+        this.winnersOrder = Array.isArray(s.winnersOrder) ? [...s.winnersOrder] : [];
+        this.turnIdx = clamp(s.turnIdx || 0, 0, this.players.length - 1);
+        this.dice = s.dice || 1;
+        this.phase = s.phase === 'move' ? 'move' : 'roll';
+        this.consecSixes = s.consecSixes || 0;
+        this.hop = null; this.finished = false; this.turnLock = 0.3;
+        this._hud();
+      }
     }
 
     /* ==================== 5. GAME 03: SNAKES & LADDERS (Bouncing Hop + Slide/Climb) ==================== */
@@ -1440,6 +1533,7 @@
         this.ctx = ctx; this.cb = cb;
         this.playerCount = opts.playerCount || 2;
         this.mode = opts.mode || 'ai';
+        this.exactBounce = opts.matchFormat !== 'classic';
         this.colors = opts.colors || ['red', 'blue', 'green', 'yellow'];
         this.w = 800; this.h = 600;
         this.fx = createEffects();
@@ -1448,8 +1542,9 @@
       }
       reset() {
         this.players = Array.from({ length: this.playerCount }, (_, i) => ({
-          id: i, colorKey: this.colors[i], isAi: this.mode === 'ai' && i > 0, pos: 0
+          id: i, colorKey: this.colors[i], isAi: this.mode === 'ai' && i > 0, pos: 0, finished: false
         }));
+        this.winnersOrder = [];
         this.turnIdx = 0; this.dice = 1; this.phase = 'roll'; this.rollAnim = 0; this.skipTimer = 0; this.statusMsg = '';
         this.hop = null; this.slide = null; this.fin = false; this.aiT = 0; this.fx.clear();
         this._comp(); this._hud();
@@ -1496,10 +1591,22 @@
           }
           this._hud(); return;
         }
-        const target = Math.min(100, cur.pos + this.dice);
-        if (target === cur.pos) { this._endStep(cur); return; }
+        const rawTarget = cur.pos + this.dice;
+        const path = [];
+        if (this.exactBounce && rawTarget > 100) {
+          for (let s = cur.pos + 1; s <= 100; s++) path.push(s);
+          const over = rawTarget - 100;
+          for (let s = 99; s >= 100 - over; s--) path.push(s);
+          const pt = this._sqCenter(100);
+          this.fx.popup(pt.x, pt.y + 18, 'BOUNCE BACK!', '#f59e0b');
+          this.statusMsg = `${cName} overshot 100 — Bouncing back to ${path[path.length - 1]}!`;
+        } else {
+          const target = Math.min(100, rawTarget);
+          for (let s = cur.pos + 1; s <= target; s++) path.push(s);
+        }
+        if (!path.length) { this._endStep(cur); return; }
         this.phase = 'hopping';
-        this.hop = { pl: cur, fromSq: cur.pos, toSq: cur.pos + 1, finalSq: target, t: 0, dur: 0.14 };
+        this.hop = { pl: cur, fromSq: cur.pos, toSq: path[0], path, stepIdx: 0, t: 0, dur: 0.14 };
         AudioSys.pop(1); this._hud();
       }
       _endStep(cur) {
@@ -1525,22 +1632,52 @@
             }
           }
         }
-        if (cur.pos === 100) {
-          this.fin = true; this.fx.celebrate(this.w, this.h);
-          const won = !cur.isAi && cur.id === 0;
-          if (this.mode === 'ai') Storage.saveGame('snakes', g => { won ? g.wins++ : g.losses++; return false; });
-          if (won || this.mode !== 'ai') AudioSys.win(); else AudioSys.lose();
+        if (cur.pos === 100 && !cur.finished) {
+          cur.finished = true;
+          this.winnersOrder.push(cur.id);
+          this.fx.celebrate(this.w, this.h);
+          const remaining = this.players.filter(p => !p.finished);
+          const ord = ['1st', '2nd', '3rd', '4th'];
+          const place = ord[this.winnersOrder.length - 1] || `${this.winnersOrder.length}th`;
           const cName = PLAYER_COLORS[cur.colorKey].name;
-          this.cb.gameOver({ title: `${cName} Reached 100!`, subtitle: 'Snakes & Ladders', primaryLabel: 'Winner', primaryVal: cName, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.snakes.wins), isRecord: false, summary: 'First player to reach square 100.' });
-          this._hud(); return;
+          if (remaining.length <= 1) {
+            this.fin = true;
+            const won = this.winnersOrder[0] === 0 && !this.players[0].isAi;
+            if (this.mode === 'ai') Storage.saveGame('snakes', g => { won ? g.wins++ : g.losses++; return false; });
+            if (won || this.mode !== 'ai') AudioSys.win(); else AudioSys.lose();
+            const standings = this.winnersOrder.map((id, i) => `${ord[i]}: ${PLAYER_COLORS[this.players[id].colorKey].name}`);
+            if (remaining.length === 1) standings.push(`Last: ${PLAYER_COLORS[remaining[0].colorKey].name}`);
+            const firstName = PLAYER_COLORS[this.players[this.winnersOrder[0]].colorKey].name;
+            this.cb.gameOver({ title: `${firstName} Wins!`, subtitle: 'Snakes & Ladders', primaryLabel: '1st Place', primaryVal: firstName, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.snakes.wins), isRecord: false, summary: standings.join(' • ') });
+            this._hud(); return;
+          } else {
+            AudioSys.win();
+            const standings = this.winnersOrder.map((id, i) => `${ord[i]}: ${PLAYER_COLORS[this.players[id].colorKey].name}`).join(' • ');
+            this.cb.gameOver({
+              title: `${cName} Finishes ${place}!`, subtitle: 'Snakes & Ladders',
+              primaryLabel: `${place} Place`, primaryVal: cName,
+              secondaryLabel: 'Remaining', secondaryVal: `${remaining.length} Players`,
+              isRecord: false, summary: `${standings}. Continue playing for the remaining places?`,
+              onContinue: () => { this._advanceSnakesTurn(); }
+            });
+            this._hud(); return;
+          }
         }
         if (this.dice === 6) {
           this.phase = 'roll';
           this.statusMsg = `${PLAYER_COLORS[cur.colorKey].name} rolled 6 — Roll again!`;
+          if (this.players[this.turnIdx].isAi) this.aiT = 0.5;
+          this._hud();
         } else {
-          this.turnIdx = (this.turnIdx + 1) % this.players.length;
-          this.phase = 'roll'; this.statusMsg = '';
+          this._advanceSnakesTurn();
         }
+      }
+      _advanceSnakesTurn() {
+        for (let step = 0; step < this.players.length; step++) {
+          this.turnIdx = (this.turnIdx + 1) % this.players.length;
+          if (!this.players[this.turnIdx].finished) break;
+        }
+        this.phase = 'roll'; this.statusMsg = '';
         if (this.players[this.turnIdx].isAi) this.aiT = 0.5;
         this._hud();
       }
@@ -1555,8 +1692,11 @@
           this.hop.t += dt;
           if (this.hop.t >= this.hop.dur) {
             this.hop.pl.pos = this.hop.toSq;
-            if (this.hop.toSq < this.hop.finalSq) {
-              this.hop.fromSq = this.hop.toSq; this.hop.toSq += 1; this.hop.t = 0; AudioSys.pop(2);
+            this.hop.stepIdx += 1;
+            if (this.hop.stepIdx < this.hop.path.length) {
+              this.hop.fromSq = this.hop.toSq;
+              this.hop.toSq = this.hop.path[this.hop.stepIdx];
+              this.hop.t = 0; AudioSys.pop(2);
             } else {
               const pl = this.hop.pl; this.hop = null; this._endStep(pl);
             }
@@ -1573,12 +1713,7 @@
         }
         if (this.phase === 'skip') {
           this.skipTimer -= dt;
-          if (this.skipTimer <= 0) {
-            this.turnIdx = (this.turnIdx + 1) % this.players.length;
-            this.phase = 'roll'; this.statusMsg = '';
-            if (this.players[this.turnIdx].isAi) this.aiT = 0.45;
-            this._hud();
-          }
+          if (this.skipTimer <= 0) this._advanceSnakesTurn();
           return;
         }
         if (!this.fin && this.players[this.turnIdx].isAi && this.phase === 'roll') {
@@ -1632,6 +1767,22 @@
         ctx.fillStyle = '#f8fafc'; ctx.font = '800 15px Inter, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
         ctx.fillText(this.statusMsg || (this.phase === 'rolling' ? 'Rolling...' : `${PLAYER_COLORS[cur.colorKey].name}: Click to Roll`), db.x + db.size * 0.75, db.y);
         this.fx.draw(ctx);
+      }
+      exportState() {
+        return {
+          opts: { mode: this.mode, playerCount: this.playerCount, colors: [...this.colors] },
+          players: this.players.map(p => ({ id: p.id, colorKey: p.colorKey, isAi: p.isAi, pos: p.pos, finished: Boolean(p.finished) })),
+          winnersOrder: [...this.winnersOrder], turnIdx: this.turnIdx, dice: this.dice
+        };
+      }
+      importState(s) {
+        if (!s || !Array.isArray(s.players)) return;
+        this.players = s.players.map(p => ({ ...p, finished: Boolean(p.finished) }));
+        this.winnersOrder = Array.isArray(s.winnersOrder) ? [...s.winnersOrder] : [];
+        this.turnIdx = clamp(s.turnIdx || 0, 0, this.players.length - 1);
+        this.dice = s.dice || 1;
+        this.phase = 'roll'; this.hop = null; this.slide = null; this.fin = false;
+        this._hud();
       }
     }
 
@@ -1896,6 +2047,19 @@
           }
         }
       }
+      exportState() {
+        return {
+          opts: { mode: this.mode, difficulty: this.diff },
+          board: this.board, turn: this.turn, chain: this.chain, sessionScore: this.sessionScore
+        };
+      }
+      importState(s) {
+        if (!s || !s.board) return;
+        this.board = s.board; this.turn = s.turn || 1; this.chain = s.chain || null;
+        if (s.sessionScore) this.sessionScore = s.sessionScore;
+        this.selected = null; this.finished = false; this.aiChainQueue = [];
+        this._refresh(); this._syncHud();
+      }
     }
 
     class Connect4Game {
@@ -2105,6 +2269,22 @@
           ctx.fillText(this.roundMsg, this.w * 0.5, this.h * 0.5);
         }
       }
+      exportState() {
+        return {
+          opts: { mode: this.mode, difficulty: this.diff, gridSize: this.gridSize, matchFormat: this.matchFormat },
+          grid: this.grid, turn: this.turn, seriesScore: this.seriesScore,
+          roundNum: this.roundNum, starter: this.starter, sessionScore: this.sessionScore
+        };
+      }
+      importState(s) {
+        if (!s || !s.grid) return;
+        this.grid = s.grid; this.turn = s.turn || 1;
+        if (s.seriesScore) this.seriesScore = s.seriesScore;
+        this.roundNum = s.roundNum || 1; this.starter = s.starter || 1;
+        if (s.sessionScore) this.sessionScore = s.sessionScore;
+        this.finished = false; this.animDisc = null; this.roundPause = 0; this.winCells = null;
+        this._hud();
+      }
     }
 
     class RicochetGame {
@@ -2185,6 +2365,16 @@
         }
         ctx.fillStyle = '#38bdf8'; ctx.beginPath(); ctx.arc(this.launcher.x, this.launcher.y, 10, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = '#fff'; for (const b of this.balls) { ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill(); }
+      }
+      exportState() {
+        return { opts: {}, level: this.level, score: this.score, ballCount: this.ballCount, blocks: this.blocks, launcherX: this.launcher.x };
+      }
+      importState(s) {
+        if (!s || !s.blocks) return;
+        this.level = s.level || 1; this.score = s.score || 0; this.ballCount = s.ballCount || 4;
+        this.blocks = s.blocks; this.shooting = false; this.balls = [];
+        if (this.launcher && s.launcherX) this.launcher.x = s.launcherX;
+        this._hud();
       }
     }
 
@@ -2277,6 +2467,19 @@
           }
         }
       }
+      exportState() {
+        return {
+          opts: { mode: this.mode, difficulty: this.diff, gridSize: this.gridSize },
+          cards: this.cards.map(c => ({ v: c.v, ci: c.ci, open: c.matched, matched: c.matched })),
+          turn: this.turn, scores: this.scores, moves: this.moves
+        };
+      }
+      importState(s) {
+        if (!s || !s.cards) return;
+        this.cards = s.cards; this.turn = s.turn || 1; this.scores = s.scores || [0, 0];
+        this.moves = s.moves || 0; this.first = null; this.second = null; this.lock = 0; this.finished = false;
+        this._hud();
+      }
     }
 
     class XOGame {
@@ -2333,32 +2536,41 @@
           else { ctx.strokeStyle = '#ef4444'; ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke(); }
         }
       }
+      exportState() {
+        return { opts: { mode: this.mode, difficulty: this.diff }, b: this.b, turn: this.turn };
+      }
+      importState(s) {
+        if (!s || !s.b) return;
+        this.b = s.b; this.turn = s.turn || 'X'; this.fin = false;
+        this._hud();
+      }
     }
 
     class HangmanGame {
       constructor(ctx, cb) {
         this.ctx = ctx; this.cb = cb; this.w = 800; this.h = 600;
         const bank = {
-          Animal: 'ELEPHANT GIRAFFE PENGUIN CHEETAH RHINOCEROS LEOPARD DOLPHIN KANGAROO CROCODILE FLAMINGO BUFFALO ZEBRA LION TIGER MONKEY GORILLA CHIMPANZEE HIPPOPOTAMUS OSTRICH PELICAN EAGLE FALCON PARROT PEACOCK LOBSTER OCTOPUS SHARK WHALE TURTLE TORTOISE RABBIT SQUIRREL HAMSTER HEDGEHOG RACCOON BADGER OTTER BEAVER PANTHER JAGUAR HYENA JACKAL MEERKAT BABOON GAZELLE ANTELOPE WARTHOG PORCUPINE',
-          Food: 'PINEAPPLE CHOCOLATE AVOCADO PANCAKE SPAGHETTI WATERMELON SANDWICH STRAWBERRY BILTONG CHAKALAKA POTJIEKOS CROISSANT PIZZA BURGER PASTA LASAGNA NOODLES DUMPLING OMELETTE WAFFLE MUFFIN CUPCAKE BROWNIE COOKIE BISCUIT PRETZEL POPCORN PEANUT ALMOND CASHEW WALNUT BANANA ORANGE MANGO PAPAYA GUAVA APRICOT PEACH CHERRY BLUEBERRY RASPBERRY COCONUT TOMATO POTATO ONION GARLIC CARROT SPINACH BROCCOLI CABBAGE',
-          Country: 'SOUTHAFRICA BOTSWANA NAMIBIA ZIMBABWE MOZAMBIQUE ZAMBIA KENYA NIGERIA GHANA ETHIOPIA EGYPT MOROCCO TANZANIA UGANDA RWANDA SENEGAL ANGOLA PORTUGAL SPAIN FRANCE ITALY GERMANY ENGLAND SCOTLAND IRELAND SWEDEN NORWAY FINLAND DENMARK POLAND GREECE TURKEY BRAZIL ARGENTINA COLOMBIA MEXICO CANADA JAMAICA JAPAN CHINA INDIA KOREA THAILAND VIETNAM INDONESIA AUSTRALIA NEWZEALAND',
-          City: 'PRETORIA JOHANNESBURG CAPETOWN DURBAN BLOEMFONTEIN POLOKWANE NELSPRUIT KIMBERLEY GQEBERHA SOWETO NAIROBI KAMPALA KIGALI LAGOS ABUJA ACCRA CAIRO CASABLANCA HARARE GABORONE WINDHOEK MAPUTO LUSAKA TOKYO KYOTO OSAKA SEOUL BEIJING SHANGHAI MUMBAI DELHI BANGKOK SINGAPORE SYDNEY MELBOURNE LONDON PARIS ROME MADRID LISBON BERLIN MUNICH VIENNA PRAGUE ATHENS ISTANBUL DUBAI TORONTO MIAMI',
-          Sport: 'FOOTBALL CRICKET BASKETBALL ATHLETICS SWIMMING VOLLEYBALL MARATHON BADMINTON BOXING TENNIS CYCLING RUGBY NETBALL HOCKEY BASEBALL SOFTBALL GOLF BOWLING ARCHERY FENCING WRESTLING JUDO KARATE TAEKWONDO GYMNASTICS SKATING SKIING SURFING ROWING SAILING DIVING SPRINTING HURDLES JAVELIN DISCUS SHOTPUT TRIATHLON HANDBALL SQUASH SNOOKER DARTS CHESS',
-          Tech: 'KEYBOARD TELEVISION COMPUTER SMARTPHONE SATELLITE BLUETOOTH MICROPHONE HEADPHONES BATTERY INTERNET DOWNLOAD UPLOAD CONTROLLER MONITOR PRINTER SCANNER ROUTER MODEM SERVER DATABASE SOFTWARE HARDWARE BROWSER WEBSITE PASSWORD FIREWALL NETWORK WIRELESS CHARGER SPEAKER WEBCAM PROJECTOR CONSOLE JOYSTICK TABLET LAPTOP DESKTOP PROCESSOR MEMORY STORAGE PIXEL SCREEN CAMERA SENSOR',
-          Nature: 'MOUNTAIN WATERFALL RAINBOW VOLCANO LIGHTNING SUNRISE SUNSET OCEAN FOREST DIAMOND GALAXY TORNADO DESERT RIVER VALLEY CANYON GLACIER ISLAND PENINSULA LAGOON MEADOW PRAIRIE SAVANNA JUNGLE WETLAND SWAMP CLIFF CAVE BOULDER PEBBLE CRYSTAL MINERAL VOLCANIC HORIZON ECLIPSE METEOR COMET PLANET ASTEROID NEBULA',
-          Music: 'GUITAR TRUMPET DRUMMER CONCERT MELODY KEYBOARDIST SAXOPHONE VIOLIN CELLO FLUTE CLARINET TROMBONE PIANO ACCORDION HARMONICA BANJO UKULELE MANDOLIN TAMBOURINE CYMBALS MARIMBA XYLOPHONE ORCHESTRA SYMPHONY CHORUS HARMONY RHYTHM TEMPO LYRICS ALBUM STUDIO',
-          Job: 'ASTRONAUT ARCHITECT ENGINEER FIREFIGHTER JOURNALIST MECHANIC SCIENTIST DOCTOR NURSE SURGEON DENTIST PHARMACIST TEACHER PROFESSOR LAWYER JUDGE POLICE PARAMEDIC PILOT CAPTAIN SAILOR CHEF BAKER WAITER BARISTA FARMER GARDENER CARPENTER PLUMBER ELECTRICIAN PAINTER SCULPTOR PHOTOGRAPHER DESIGNER PROGRAMMER ACCOUNTANT BANKER MANAGER DIRECTOR',
-          Object: 'UMBRELLA BACKPACK SUNGLASSES CALENDAR PASSPORT TELESCOPE SUITCASE FLASHLIGHT COMPASS LANTERN BLANKET PILLOW MATTRESS CURTAIN CARPET MIRROR CLOCK WATCH WALLET PURSE KEYCHAIN SCISSORS STAPLER ENVELOPE NOTEBOOK TEXTBOOK PENCIL MARKER ERASER RULER HAMMER WRENCH SCREWDRIVER LADDER BUCKET BROOM MOP SPONGE TOWEL BOTTLE KETTLE TOASTER BLENDER',
-          Place: 'HOSPITAL AIRPORT STADIUM LIBRARY UNIVERSITY RESTAURANT CINEMA SUPERMARKET PHARMACY BAKERY BUTCHER MUSEUM GALLERY THEATER CASINO HOTEL MOTEL HARBOR STATION GARAGE FACTORY WAREHOUSE OFFICE SCHOOL COLLEGE CHURCH TEMPLE MOSQUE PARK GARDEN ZOO AQUARIUM',
-          Vehicle: 'AIRPLANE HELICOPTER SUBMARINE MOTORCYCLE BICYCLE SCOOTER TRACTOR AMBULANCE FIRETRUCK BULLDOZER EXCAVATOR FORKLIFT CARAVAN TRAILER MINIBUS TAXI TRAIN TRAMWAY SUBWAY FERRY YACHT SPEEDBOAT KAYAK CANOE ROCKET SPACESHIP',
-          Clothing: 'JACKET SWEATER HOODIE TSHIRT TROUSERS JEANS SHORTS SKIRT DRESS BLAZER OVERCOAT RAINCOAT SNEAKERS SANDALS BOOTS SLIPPERS SOCKS GLOVES SCARF BEANIE BASEBALLCAP BELT NECKTIE PAJAMAS',
-          Weather: 'THUNDERSTORM HURRICANE BLIZZARD MONSOON DROUGHT HEATWAVE FROSTBITE HAILSTONE SNOWFLAKE RAINDROP DRIZZLE BREEZE GALE CYCLONE HUMIDITY FORECAST BAROMETER THERMOMETER'
+          Animal: 'ELEPHANT GIRAFFE PENGUIN CHEETAH RHINOCEROS LEOPARD DOLPHIN KANGAROO CROCODILE FLAMINGO BUFFALO ZEBRA LION TIGER MONKEY GORILLA CHIMPANZEE HIPPOPOTAMUS OSTRICH PELICAN EAGLE FALCON PARROT PEACOCK LOBSTER OCTOPUS SHARK WHALE TURTLE TORTOISE RABBIT SQUIRREL HAMSTER HEDGEHOG RACCOON BADGER OTTER BEAVER PANTHER JAGUAR HYENA JACKAL MEERKAT BABOON GAZELLE ANTELOPE WARTHOG PORCUPINE ALPACA ANACONDA ARMADILLO BABIRUSA BARRACUDA BASILISK BELUGA BISON BOBCAT BONOBO BULLDOG BUTTERFLY CAMEL CANARY CAPYBARA CARIBOU CASSOWARY CATERPILLAR CATFISH CHAMELEON CHINCHILLA CHIPMUNK COBRA COCKATOO COUGAR COYOTE CRANE CRICKET CROW CUCKOO CUTTLEFISH DINGO DONKEY DRAGONFLY DROMEDARY DUCKLING DUGONG EAGLETS ECHIDNA FERRET FIREFLY FLAMINGOS FOXES GAZELLES GECKO GERBIL GIBBON GOLDFISH GOPHER GRASSHOPPER GREYHOUND GRIZZLY GROUSE GUINEAPIG HAMSTERS HARE HAWK HERON HERRING HORNET HORSEFLY HUMMINGBIRD IGUANA IMPALA JACKDAW JELLYFISH KINGFISHER KITTEN KIWI KOALA KOMODO KUDU LADYBUG LEMMING LEMUR LEOPARDS LIZARD LLAMA LOCUST MACAW MAGPIE MALLARD MAMMOTH MANATEE MANDRILL MANTIS MARMOSET MARMOT MEERKATS MINK MOLE MONGOOSE MONKEYS MOOSE MOSQUITO MOTH MOUSE MULE MUSKRAT NARWHAL NEWT NIGHTINGALE OCELOT OPOSSUM ORANGUTAN ORCA ORIOLE OSPREY OSTRICHES OYSTER PANDA PANTHERS PARAKEET PARTRIDGE PEACOCKS PELICANS PENGUINS PHEASANT PIGEON PLATYPUS POLARBEAR PONY POODLE PORPOISE POSSUM PRAIRIE PUFFIN PUMA PYTHON QUAIL QUOKKA RABBITS RACOON RATTLESNAKE RAVEN REINDEER RHINO ROBIN ROOSTER SALAMANDER SALMON SANDPIPER SARDINE SCORPION SEAGULL SEAHORSE SEAL SERVAL SHARKS SHEEP SHREW SKUNK SLOTH SNAIL SNAKE SNAPPER SPARROW SPIDER SQUID SQUIRRELS STARFISH STINGRAY STORK SWALLOW SWAN TAPIR TARANTULA TERMITE TERRIER TIGERFISH TOAD TOUCAN TROUT TURKEY TURTLES VIPER VULTURE WALLABY WALRUS WARBLER WASP WEASEL WHALES WILDCAT WILDEBEEST WOLF WOLVERINE WOMBAT WOODPECKER WORM WREN ZEBRAS ZORILLA',
+          Food: 'PINEAPPLE CHOCOLATE AVOCADO PANCAKE SPAGHETTI WATERMELON SANDWICH STRAWBERRY BILTONG CHAKALAKA POTJIEKOS CROISSANT PIZZA BURGER PASTA LASAGNA NOODLES DUMPLING OMELETTE WAFFLE MUFFIN CUPCAKE BROWNIE COOKIE BISCUIT PRETZEL POPCORN PEANUT ALMOND CASHEW WALNUT BANANA ORANGE MANGO PAPAYA GUAVA APRICOT PEACH CHERRY BLUEBERRY RASPBERRY COCONUT TOMATO POTATO ONION GARLIC CARROT SPINACH BROCCOLI CABBAGE ARTICHOKE ASPARAGUS BAGEL BAGUETTE BAKLAVA BARBECUE BASIL BEEFSTEAK BEETROOT BERRY BLACKBERRY BLUEBERRIES BOLOGNESE BOEREWORS BRAAI BREADFRUIT BREADSTICK BRISKET BRUSCHETTA BUCKWHEAT BUNNYCHOW BURRITO BUTTERMILK CALAMARI CANTALOUPE CAPPUCCINO CARAMEL CARDAMOM CASSEROLE CAULIFLOWER CAVIAR CELERY CEREAL CHEDDAR CHEESECAKE CHESTNUT CHICKPEA CHILI CHOCOLATECAKE CHOPSTICK CHOWDER CHUTNEY CINNAMON CITRUS CLAMS COCOA COFFEE COLESLAW CORIANDER CORNBREAD CRANBERRY CREAMCHEESE CREPE CROUTON CRUMPET CUCUMBER CUPCAKES CURRANT CURRY CUSTARD DAIRY DANDELION DATE DONUT DOUGHNUT DRESSING DUMPLINGS ECLAIR EGGPLANT ELDERBERRY ENDIVE ESPRESSO FALAFEL FENNEL FILLET FISHCAKE FLAXSEED FONDUE FRANKFURTER FRIES FRITTATA FUDGE GARLICBREAD GELATO GINGER GINGERBREAD GNOCCHI GOOSEBERRY GOUDA GRANOLA GRAPEFRUIT GRAPES GRAVY GREENBEAN GRITS GUACAMOLE GUMBO HADDOCK HAMBURGER HAZELNUT HERB HONEYDEW HOTDOG HUMMUS ICECREAM ICING JALAPENO JAMBALAYA JELLY KEBAB KETCHUP KIWIFRUIT KOEKSISTER KOHLRABI KUMQUAT LEMONADE LENTIL LETTUCE LICORICE LIMEADE LINGUINE LOLLIPOP MACADAMIA MACARONI MACAROON MACKEREL MANDARIN MARGARINE MARINARA MARMALADE MARSHMALLOW MARZIPAN MAYONNAISE MEATBALL MEATLOAF MELON MILKSHAKE MILLET MINESTRONE MINT MOCHA MOLASSES MOZZARELLA MUSHROOM MUSTARD MUTTON NACHOS NECTARINE NOODLE NUTMEG OATMEAL OLIVE OMELET ONIONRING ORANGEJUICE OREGANO OYSTERS PAELLA PANCAKES PAPRIKA PARMESAN PARSLEY PARSNIP PASTRAMI PASTRY PEANUTBUTTER PEAR PECAN PENNE PEPPERONI PEPPERMINT PERSIMMON PESTO PICKLE PISTACHIO PLANTAIN PLUM POMEGRANATE POPCORNS PORRIDGE PORKCHOP POTPIE POUTINE PRAWNS PRETZELS PRUNE PUDDING PUMPKIN QUICHE QUINOA RADISH RAISIN RAMEN RAVIOLI RELISH RHUBARB RIBEYE RICE RIESLING RISOTTO ROASTBEEF ROOIBOS ROSEMARY RUSKS SAFFRON SAGE SALAMI SALSA SAMOSA SANDWICHES SARDINES SAUSAGE SCONE SEAFOOD SESAME SHALLOT SHERBET SHORTBREAD SHRIMP SIRLOIN SMOOTHIE SNICKERDOODLE SORBET SOUP SOURDOUGH SOYBEAN SPAGHETTIS SPINACHDIP SPONGECAKE SQUASH STEAK STEW STRAWBERRIES STRUDEL SUNDAE SUSHI SWEETCORN SWEETPOTATO SYRUP TACO TAMALE TANGERINE TAPIOCA TARO TART TENDERLOIN TERIYAKI THYME TIRAMISU TOAST TOFFEE TOMATOES TORTILLA TRUFFLE TUNA TURNIP VANILLA VEAL VEGETABLE VENISON VERMICELLI VINEGAR WAFFLES WALNUTS WATERCRESS WATERMELONS WHEAT WHEY WHIPCREAM WHOLEWHEAT YOGURT ZUCCHINI',
+          Country: 'SOUTHAFRICA BOTSWANA NAMIBIA ZIMBABWE MOZAMBIQUE ZAMBIA KENYA NIGERIA GHANA ETHIOPIA EGYPT MOROCCO TANZANIA UGANDA RWANDA SENEGAL ANGOLA PORTUGAL SPAIN FRANCE ITALY GERMANY ENGLAND SCOTLAND IRELAND SWEDEN NORWAY FINLAND DENMARK POLAND GREECE BRAZIL ARGENTINA COLOMBIA MEXICO CANADA JAMAICA JAPAN CHINA INDIA KOREA THAILAND VIETNAM INDONESIA AUSTRALIA NEWZEALAND ALGERIA ANDORRA ARMENIA AUSTRIA BAHAMAS BAHRAIN BANGLADESH BARBADOS BELARUS BELGIUM BELIZE BENIN BHUTAN BOLIVIA BOSNIA BRUNEI BULGARIA BURUNDI CAMBODIA CAMEROON CHAD CHILE COMOROS CONGO CROATIA CUBA CYPRUS CZECHIA DJIBOUTI DOMINICA ECUADOR ERITREA ESTONIA ESWATINI FIJI GABON GAMBIA GEORGIA GRENADA GUATEMALA GUINEA GUYANA HAITI HONDURAS HUNGARY ICELAND IRAN IRAQ ISRAEL IVORYCOAST JORDAN KAZAKHSTAN KIRIBATI KUWAIT KYRGYZSTAN LAOS LATVIA LEBANON LESOTHO LIBERIA LIBYA LITHUANIA LUXEMBOURG MADAGASCAR MALAWI MALAYSIA MALDIVES MALI MALTA MAURITANIA MAURITIUS MOLDOVA MONACO MONGOLIA MONTENEGRO MYANMAR NAURU NEPAL NETHERLANDS NICARAGUA NIGER OMAN PAKISTAN PALAU PANAMA PARAGUAY PERU PHILIPPINES QATAR ROMANIA RUSSIA SAMOA SANMARINO SERBIA SEYCHELLES SIERRALEONE SINGAPORE SLOVAKIA SLOVENIA SOMALIA SRILANKA SUDAN SURINAME SWITZERLAND SYRIA TAIWAN TAJIKISTAN TOGO TONGA TUNISIA TURKMENISTAN TUVALU UKRAINE URUGUAY UZBEKISTAN VANUATU VATICAN VENEZUELA YEMEN',
+          City: 'PRETORIA JOHANNESBURG CAPETOWN DURBAN BLOEMFONTEIN POLOKWANE NELSPRUIT KIMBERLEY GQEBERHA SOWETO NAIROBI KAMPALA KIGALI LAGOS ABUJA ACCRA CAIRO CASABLANCA HARARE GABORONE WINDHOEK MAPUTO LUSAKA TOKYO KYOTO OSAKA SEOUL BEIJING SHANGHAI MUMBAI DELHI BANGKOK SYDNEY MELBOURNE LONDON PARIS ROME MADRID LISBON BERLIN MUNICH VIENNA PRAGUE ATHENS ISTANBUL DUBAI TORONTO MIAMI ADELAIDE AMSTERDAM ANKARA ANTWERP AUCKLAND AUSTIN BAGHDAD BAKU BALTIMORE BARCELONA BASEL BEIRUT BELFAST BELGRADE BERGEN BIRMINGHAM BOGOTA BOLOGNA BORDEAUX BOSTON BRISBANE BRISTOL BRUGES BRUSSELS BUCHAREST BUDAPEST BUENOSAIRES CALGARY CANBERRA CARACAS CARDIFF CHARLOTTE CHENNAI CHICAGO COLOGNE COLOMBO COPENHAGEN CORK DALLAS DAMASCUS DENVER DETROIT DHAKA DOHA DORTMUND DRESDEN DUBLIN EDINBURGH EDMONTON FLORENCE FRANKFURT FUKUOKA GENEVA GENOA GLASGOW GOTHENBURG GRANADA GUADALAJARA GUANGZHOU HAMBURG HANOI HAVANA HELSINKI HIROSHIMA HOUSTON HYDERABAD INNSBRUCK JACKSONVILLE JAKARTA JEDDAH JERUSALEM KARACHI KATHMANDU KIEV KINGSTON KOBE KOLKATA KRAKOW KUALALUMPUR KUWAITCITY LIMA LIVERPOOL LJUBLJANA LOSANGELES LYON MANCHESTER MANILA MARRAKECH MARSEILLE MEDELLIN MEMPHIS MEXICOCITY MILAN MINSK MONTEVIDEO MONTREAL MOSCOW MUSCAT NAGOYA NAPLES NASHVILLE NEWORLEANS NEWYORK NICE NICOSIA ORLANDO OSLO OTTAWA OXFORD PALERMO PANAMACITY PERTH PHILADELPHIA PHOENIX PITTSBURGH PORTO PORTLAND PRISTINA QUEBEC QUITO RABAT REYKJAVIK RIODEJANEIRO RIYADH ROTTERDAM SACRAMENTO SALZBURG SANANTONIO SANDIEGO SANFRANCISCO SANJOSE SANJUAN SANTIAGO SAOPAULO SAPPORO SARAJEVO SEATTLE SEVILLE SHENZHEN SOFIA STOCKHOLM STRASBOURG STUTTGART TAIPEI TALLINN TAMPA TASHKENT TBILISI TEHRAN TELAVIV THESSALONIKI TIANJIN TIRANA TOULOUSE TRIPOLI TUNIS TURIN VALENCIA VANCOUVER VENICE VERONA VICTORIA VILNIUS WARSAW WASHINGTON WELLINGTON WINNIPEG WROCLAW YOKOHAMA ZAGREB ZURICH',
+          Sport: 'FOOTBALL BASKETBALL ATHLETICS SWIMMING VOLLEYBALL MARATHON BADMINTON BOXING TENNIS CYCLING RUGBY NETBALL HOCKEY BASEBALL SOFTBALL GOLF BOWLING ARCHERY FENCING WRESTLING JUDO KARATE TAEKWONDO GYMNASTICS SKATING SKIING SURFING ROWING SAILING DIVING SPRINTING HURDLES JAVELIN DISCUS SHOTPUT TRIATHLON HANDBALL SNOOKER DARTS CHESS AIKIDO ALPINE ANGLING AQUATICS AUTOCROSS BACKSTROKE BASEJUMPING BIATHLON BILLIARDS BOBSLED BODYBUILDING BOULDERING BREAKDANCING CANOEING CHEERLEADING CLIMBING CROQUET CROSSFIT CURLING DECATHLON DODGEBALL DRESSAGE EQUESTRIAN FREESTYLE FUTSAL GLIDING HANDBALLS HANGGLIDING HEPTATHLON HIGHJUMP HIKING HORSERACING ICEHOCKEY ICESKATING KAYAKING KICKBOXING KITESURFING LACROSSE LONGJUMP LUGE MOTOCROSS MOTORSPORT MOUNTAINEERING NORDIC ORIENTEERING PADDLEBOARDING PAINTBALL PARAGLIDING PARKOUR PENTATHLON PICKLEBALL PILATES POLEVAULT POLO POWERLIFTING RACQUETBALL RAFTING RALLYING RELAY RINGETTE ROCKCLIMBING RODEO ROLLERBLADING ROLLERSKATING RUGBYLEAGUE RUNNING SAILPLANE SCUBA SHOWJUMPING SKATEBOARDING SKELETON SKIJUMPING SKYDIVING SLALOM SNOWBOARDING SOCCER SPEARFISHING SPEEDSKATING SPINNING STEERWRESTLING SUMO SUPERCROSS SYNCHRONIZED TABLETENNIS TELEMARK TOBOGGANING TOUCHRUGBY TRACK TRAMPOLINE TRAPSHOOTING TUGOFWAR ULTIMATE WAKEBOARDING WALKING WATERPOLO WATERSKIING WEIGHTLIFTING WINDSURFING WINGSUIT YACHTING',
+          Tech: 'KEYBOARD TELEVISION COMPUTER SMARTPHONE SATELLITE BLUETOOTH MICROPHONE HEADPHONES BATTERY INTERNET DOWNLOAD UPLOAD CONTROLLER MONITOR PRINTER SCANNER ROUTER MODEM SERVER DATABASE SOFTWARE HARDWARE BROWSER WEBSITE PASSWORD FIREWALL NETWORK WIRELESS CHARGER SPEAKER WEBCAM PROJECTOR CONSOLE JOYSTICK TABLET LAPTOP DESKTOP PROCESSOR MEMORY STORAGE PIXEL SCREEN CAMERA SENSOR ADAPTER ALGORITHM ANALOG ANDROID ANTENNA APPLICATION ARCHIVE AUDIO AUTOMATION AVATAR BACKUP BANDWIDTH BARCODE BINARY BIOMETRIC BITCOIN BLOCKCHAIN BOOKMARK BROADBAND BUFFER BYTE CABLE CACHE CALCULATOR CAPTCHA CARTRIDGE CHIPSET CIRCUIT CLOUD CODE COMPILER CONSOLEGAME CRYPTOGRAPHY CURSOR CYBER DATA DEBUGGER DEVICE DIGITAL DIODE DISPLAY DOMAIN DONGLE DRIVER DRONE EBOOK EMAIL EMOJI ENCRYPTION ETHERNET EXCEL FIRMWARE FLASHDRIVE FOLDER FONT FORMAT FRAMEWORK GADGET GATEWAY GIGABYTE GRAPHICS HARDDRIVE HASHTAG HEADSET HOLOGRAM HOSTING HYPERLINK ICON INBOX INFRARED INTERFACE INTRANET JAVASCRIPT KERNEL KEYLOGGER KILOBYTE LASER LINK LINUX LOGIN MALWARE MEGABYTE MICROCHIP MICROSOFT MOBILE MODULE MOTHERBOARD MULTIMEDIA NANOTECH NETBOOK NODE NOTEPAD OFFLINE ONLINE OPERATING OPTICAL OUTPUT OVERCLOCK PACKET PATCH PAYWALL PERIPHERAL PHISHING PHOTOSHOP PING PLATFORM PLUGIN PODCAST PORTAL POWERBANK PROTOCOL PROXY QUANTUM QUERY QUEUE RADAR RADIO REBOOT RECORDING RECOVERY RENDER RESOLUTION ROBOTICS SCREENSHOT SCRIPT SCROLL SEARCH ENGINE SECURITY SEMICONDUCTOR SHAREWARE SHORTCUT SIGNAL SILICON SIMULATOR SMARTWATCH SNAPSHOT SOCKET SPAM SPREADSHEET STREAMING STYLUS SUBNET SUPERCOMPUTER SURGE SWITCH SYNTAX SYSTEM TELECOM TERMINAL THREAD THUMBDRIVE TOUCHSCREEN TRACKPAD TRANSISTOR TROJAN TUNNEL UPLOADER USERNAME VECTOR VIDEO VIRUS VIRTUAL VOLTAGE WEBPAGE WIDGET WIFI WINDOW WORKSTATION',
+          Nature: 'MOUNTAIN WATERFALL RAINBOW VOLCANO LIGHTNING SUNRISE SUNSET OCEAN FOREST DIAMOND GALAXY TORNADO DESERT RIVER VALLEY CANYON GLACIER ISLAND PENINSULA LAGOON MEADOW SAVANNA JUNGLE WETLAND SWAMP CLIFF CAVE BOULDER PEBBLE CRYSTAL MINERAL VOLCANIC HORIZON ECLIPSE METEOR COMET PLANET ASTEROID NEBULA ACORN ALGAE AMBER ARCHIPELAGO AVALANCHE BAMBOO BARK BASALT BAYOU BEACH BEDROCK BIRCH BLOSSOM BRANCH BREEZE BROOK BRUSHWOOD CACTUS CALDERA CANOPY CASCADE CEDAR CHALK CHASM CLOVER COASTLINE COBBLESTONE CONIFER CORAL CRATER CREEK CREST CYPRESS DAFFODIL DAISY DELTA DUNE DUSK DUST EARTHQUAKE ECOSYSTEM ESTUARY EVERGREEN FERN FIELD FIORD FJORD FLORA FOAM FOLIAGE FOSSIL FOUNTAIN FROST FUNGI GEYSER GRANITE GRASSLAND GRAVEL GROVE GULF HAILSTONE HARBOR HEATH HEDGE HEMLOCK HILLSIDE HOLLOW HUMUS ICEBERG ICICLE INLET JASPER KELP KNOLL LAKE LANDSLIDE LAVA LEAF LICHEN LIMESTONE LOAM LOTUS MAGMA MANGROVE MAPLE MARBLE MARSH MEADOWS MESAS METEORITE MIST MONSOON MOONLIGHT MOSS MUDFLAT OASIS OBSIDIAN ORCHARD ORCHID OUTCROP OXYGEN PALM PEAT PEBBLES PINECONE PLAIN PLATEAU POND POPLAR QUARTZ QUICKSAND RAINFOREST RAPIDS RAVINE REED REEF RIDGE RIPPLE RIVERBANK ROCKFALL ROOT ROSEWOOD SANDSTONE SAPPHIRE SAVANNAH SEASHORE SEAWEED SEDIMENT SEQUOIA SHALE SHOAL SHORELINE SILT SNOWDRIFT SNOWFALL SOIL SPRING SPRUCE STALACTITE STALAGMITE STEPPE STONE STREAM SUMMIT SUNBEAM SUNLIGHT SURF SWAMPY SYCAMORE TAIGA THICKET THISTLE THORN THUNDER TIDAL TIDEPOOL TIMBER TOPAZ TRAIL TREE TRENCH TRIBUTARY TROPICS TUNDRA TWILIGHT TYPHOON UNDERGROWTH UPLAND WATERWAY WAVE WELLSPRING WHIRLPOOL WILDERNESS WILDFIRE WILLOW WOODLAND WOODS ZEPHYR',
+          Music: 'GUITAR TRUMPET DRUMMER CONCERT MELODY KEYBOARDIST SAXOPHONE VIOLIN CELLO FLUTE CLARINET TROMBONE PIANO ACCORDION HARMONICA BANJO UKULELE MANDOLIN TAMBOURINE CYMBALS MARIMBA XYLOPHONE ORCHESTRA SYMPHONY CHORUS HARMONY RHYTHM TEMPO LYRICS ALBUM STUDIO ACOUSTIC ALTO AMAPIANO AMPLIFIER ANTHEM ARIA ARPEGGIO AUDITION BALLAD BANDSTAND BARITONE BASS BASSIST BEAT BEATBOX BLUES BONGO BRASS CADENCE CALYPSO CANTATA CAPELLA CASSETTE CHIME CHOIR CHORD CLASSIC COMPOSER CONDUCTOR CONTRALTO COUNTRY CROONER CRESCENDO DANCEHALL DISCO DJEMBE DUET ECHO ELECTRONIC ENCORE ENSEMBLE FALSETTO FANFARE FIDDLE FLAMENCO FOLK FUNK GOSPEL GRAMMY GROOVE GUITARIST HARP HARPSICHORD HEAVYMETAL HIPHOP HORN HYMN IMPROVISE INSTRUMENT INTERLUDE JAZZ JINGLE JUKEBOX KALIMBA KARAOKE KETTLEDRUM KOTO LULLABY LYRICIST MAESTRO MARACAS MARCH MEDLEY MELODICA METRONOME MEZZO MICROPHONES MINUET MIXTAPE MODULATION MOTET MUSICAL MUSICIAN NOCTURNE NOTE OCTAVE OPERA OPERETTA ORGAN OVERTURE PARODY PERCUSSION PIANIST PICCOLO PLAYLIST POLKA PRELUDE PRODUCER PUNK QUARTET QUINTET RAGTIME RAPPER RECITAL REGGAE REHEARSAL REMIX REQUIEM RHAPSODY ROCK RONDO RUMBA SAMBA SAXOPHONIST SCORE SERENADE SHEETMUSIC SOLO SOLFEGE SONATA SONGWRITER SOPRANO SOUL SOUNDTRACK STACCATO STAGE STANZA STEREO STRUM SUITE SWING SYNTHESIZER TECHNO TENOR TIMPANI TONE TOUR TRANSPOSE TREBLE TRIO TROMBONIST TROUBADOUR TUBA TUNE TUNER TURNTABLE UKULELES UNISON VERSE VIBRAPHONE VIOLINIST VOCAL VOCALIST WALTZ WHISTLE WINDCHIME WOODWIND',
+          Job: 'ASTRONAUT ARCHITECT ENGINEER FIREFIGHTER JOURNALIST MECHANIC SCIENTIST DOCTOR NURSE SURGEON DENTIST PHARMACIST TEACHER PROFESSOR LAWYER JUDGE POLICE PARAMEDIC PILOT CAPTAIN SAILOR CHEF BAKER WAITER BARISTA FARMER GARDENER CARPENTER PLUMBER ELECTRICIAN PAINTER SCULPTOR PHOTOGRAPHER DESIGNER PROGRAMMER ACCOUNTANT BANKER MANAGER DIRECTOR ACTOR ACTRESS ADMINISTRATOR ADVISOR AGENT ANALYST ANCHORMAN ANIMATOR ANNOUNCER ANTHROPOLOGIST ARCHAEOLOGIST ARCHIVIST ARTIST ASSISTANT ATHLETE ATTORNEY AUCTIONEER AUDITOR AUTHOR BABYSITTER BAILIFF BANKTELLER BARBER BARTENDER BIOLOGIST BLACKSMITH BOOKKEEPER BOTANIST BOUNCER BRICKLAYER BROKER BUILDER BUTCHER BUTLER CABDRIVER CALLIGRAPHER CAMERAMAN CARETAKER CARTOGRAPHER CASHIER CATERER CHAPLAIN CHAUFFEUR CHEMIST CHIROPRACTOR CHOREOGRAPHER CLEANER CLERK CLOWN COACH COBBLER COLUMNIST COMEDIAN COMMANDER COMMENTATOR CONCIERGE CONSULTANT CONTRACTOR COOK CORONER COUNSELOR COURIER CRITIC CURATOR CUSTODIAN DANCER DECORATOR DELIVERYMAN DETECTIVE DEVELOPER DIETICIAN DIPLOMAT DISPATCHER DIVER DOORMAN DRAFTSMAN ECONOMIST EDITOR EDUCATOR EMBALMER EMCEE ENTOMOLOGIST ENTREPRENEUR ENVOY EXECUTIVE EXPLORER EXPORTER FARMHAND FASHIONISTA FILMMAKER FINANCIER FIREMAN FISHERMAN FLORIST FOREMAN FORENSIC GENEALOGIST GEOLOGIST GLADIER GOLDSMITH GOVERNOR GROCER GUARD GUIDE GYMNAST HAIRDRESSER HANDYMAN HARVESTER HEADMASTER HISTORIAN HOSTESS HOUSEKEEPER ILLUSTRATOR IMPORTER INSPECTOR INSTRUCTOR INTERN INTERPRETER INVENTOR INVESTIGATOR JANITOR JEWELER JOCKEY KEEPER KINDERGARTEN LABORER LANDLORD LANDSCAPER LECTURER LIBRARIAN LIFEGUARD LINGUIST LOCKSMITH LOGGER MACHINIST MAGICIAN MAGISTRATE MAID MAILMAN MAKEUP MANAGERIAL MANICURIST MANUFACTURER MARINE MARKETER MASON MASSEUSE MAYOR MEDIATOR MERCHANDISER MERCHANT METALLURGIST METEOROLOGIST MIDWIFE MINER MINISTER MODEL MODERATOR MONK MORTICIAN NANNY NAVIGATOR NEGOTIATOR NEWSCASTER NOTARY NOVELIST NUTRITIONIST OBSTETRICIAN OFFICER OPERATOR OPTICIAN OPTOMETRIST ORGANIZER ORTHODONTIST PAEDIATRICIAN PARALEGAL PARKRANGER PASTOR PATHOLOGIST PATROLMAN PAWNBROKER PEDIATRICIAN PERFORMER PHILOSOPHER PHYSICIAN PHYSICIST PLASTERER PLAYWRIGHT POET POLITICIAN PORTER POSTMAN POTTER PREACHER PRESENTER PRINCIPAL PROSECUTOR PSYCHIATRIST PSYCHOLOGIST PUBLISHER QUARRYMAN RADIOLOGIST RANCHER RANGER RECEPTIONIST RECRUITER REFEREE REGISTRAR REPORTER RESEARCHER RESTAURATEUR RETAILER RETIREE ROOFING RUNNER SAILMAKER SALESMAN SANITATION SCHOLAR SCRIBE SEAMSTRESS SECRETARY SENATOR SERVANT SHEPHERD SHERIFF SHIPWRIGHT SHOEMAKER SHOPKEEPER SINGER SKIPPER SMITH SOCIALWORKER SOLDIER SOLICITOR SPEECHWRITER SPORTSCASTER STATIONMASTER STATISTICIAN STEWARD STOCKBROKER STONEMASON STRATEGIST STUNTMAN SUPERVISOR SUPPLIER SURVEYOR SWEEPER SWITCHBOARD TAILOR TAXIDERMIST TECHNICIAN TELLER THERAPIST TILER TOURGUIDE TRADER TRAINER TRANSLATOR TRANSPORTER TREASURER TREEKEEPER TRUCKER TUTOR TYPESETTER TYPIST UMPIRE UNDERTAKER UPHOLSTERER USHER VALET VENDOR VETERINARIAN VIDEOGRAPHER VOLUNTEER WARDEN WATCHMAKER WEAVER WELDER WHOLESALER WINEMAKER WRITER ZOOLOGIST',
+          Object: 'UMBRELLA BACKPACK SUNGLASSES CALENDAR PASSPORT TELESCOPE SUITCASE FLASHLIGHT COMPASS LANTERN BLANKET PILLOW MATTRESS CURTAIN CARPET MIRROR CLOCK WATCH WALLET PURSE KEYCHAIN SCISSORS STAPLER ENVELOPE NOTEBOOK TEXTBOOK PENCIL MARKER ERASER RULER HAMMER WRENCH SCREWDRIVER LADDER BUCKET BROOM SPONGE TOWEL BOTTLE KETTLE TOASTER BLENDER ALARM ANCHOR ANVIL APRON AQUARIUM ARMCHAIR ASHTRAY ATLAS BADGE BALLOON BANDAGE BAROMETER BARREL BASKET BATHTUB BEAKER BEDROOM BELL BELT BENCH BICYCLE BINOCULARS BLACKBOARD BLADE BLANKETS BLINDS BOARD BOAT BOBBIN BOOK BOOKCASE BOOT BOTTLEOPENER BOWL BRACELET BRUSH BUCKLE BULB CABINET CAGE CANDLE CANE CANISTER CANNON CANOE CANVAS CARAFES CARD CARDBOARD CASE CASHREGISTER CASKET CAULDRON CHAIN CHAIR CHANDELIER CHEST CHISEL CLIPBOARD CLOAK CLOTHESPIN COASTER COATRACK COFFEEPOT COFFIN COIN COLLAR COMB CONTAINER COOKBOOK COOKER COOLER CORKSCREW COUCH COUNTER CRADLE CRATE CRAYON CRIB CROWN CRUTCH CUPBOARD CUSHION CUTTER DAGGER DARTBOARD DECANTER DESK DIARY DICE DISHWASHER DOORKNOB DOORMAT DRAWER DRILL DRUM DUMBBELL DUSTPAN EASEL EGGTIMER ENVELOPES FAUCET FEATHER FENCE FILE FILM FILTER FIREPLACE FIRSTAID FISHINGROD FLAG FLASK FORK FOUNTAINPEN FRAME FRIDGE FRYINGPAN FUNNEL FURNACE GAVEL GLASSES GLOBE GLOVE GLUE GOGGLES GRAMOPHONE GRATER GRILL HAIRBRUSH HAIRDRYER HAMMOCK HANDBAG HANDCUFFS HANDKERCHIEF HANGER HARNESS HATCHET HEADLAMP HELMET HINGE HOOK HOSE HOURGLASS ICEBOX INKWELL IRON IRONINGBOARD KETTLEBELL KNIFE KNOB KNOT LADLE LAMP LAMPSHADE LASSO LATCH LAWNMOWER LEASH LENS LETTERBOX LEVEL LIGHTBULB LIGHTER LOCK LOCKET LUGGAGE MAGNET MAGNIFIER MAILBOX MALLET MANNEQUIN MASK MATCHBOX MEASURINGCUP MEDAL MEGAPHONE MICROSCOPE MICROWAVE MITTEN MIXER NAIL NAILCLIPPER NAPKIN NECKLACE NEEDLE NEWSPAPER NIGHTLIGHT NOZZLE NUTCRACKER OILCAN OPENER ORNAMENT OVEN OVENMITT PADLOCK PAIL PAINTBRUSH PALETTE PAPERCLIP PARACHUTE PARASOL PARCHMENT PEDAL PENCILCASE PENDANT PENNANT PEPPERMILL PERFUME PHONE PHOTO PICKAXE PICTURE PILLOWCASE PINCUSHION PIPE PITCHER PITCHFORK PLANNER PLATE PLATTER PLIERS PLUG PLUNGER POCKETWATCH PODIUM POINTER POKER POLE POSTCARD POSTER POTTERY POUCH POWDER PRISM PROPELLER PUMP PUPPET PURSES PUZZLE PYRAMID QUILT RACKET RADIATOR RAFT RAKE RATTLE RAZOR RECEIPT RECORD REEL REFRIGERATOR REMOTE RIBBON RIFLE RING ROBE ROCKINGCHAIR ROLLINGPIN ROPE SACK SADDLE SAFE SAFETYPIN SAIL SANDGLASS SAUCEPAN SCALE SCALPEL SCARECROW SCOOTER SCRAPER SCREW SCYTHE SEATBELT SEWINGMACHINE SHAKER SHAMPOO SHAVINGBRUSH SHEARS SHEET SHELF SHELL SHIELD SHOVEL SHOWER SHUTTLECOCK SIEVE SIGN SILK SILVERWARE SINK SIREN SKATEBOARD SKILLET SLED SLEEPINGBAG SLIDE SLINGSHOT SLIPPER SOAP SOFA SPADE SPATULA SPEAR SPECTACLES SPINDLE SPOON SPOTLIGHT SPRAYER SPRINKLER STAMP STAND STAPLES STATUE STEAMER STEERINGWHEEL STETHOSCOPE STICKER STIRRUP STOOL STOPWATCH STOVE STRAINER STRAP STRAW STRETCHER STRING STROLLER SUNDIAL SURFBOARD SWORD SYRINGE TABLE TABLECLOTH TACKLE TANKARD TAPE TAPEMEASURE TEAPOT TEASPOON TELEGRAPH TELEPHONE TENT THERMOMETER THERMOS THIMBLE THRONE THUMBTACK TICKET TISSUE TOASTERS TOILET TONGS TOOLBOX TOOTHBRUSH TOOTHPICK TORCH TOWELBAR TRACTOR TRAILER TRAP TRAY TREASURE TRICYCLE TRIPOD TROPHY TROWEL TRUNK TUBE TUNINGFORK TURBINE TWEEZERS TYPEWRITER UMBRELLAS VACUUM VALISE VALVE VASE VAULT VEIL VENTILATOR VESSEL VIAL VISOR WAGON WALKIE WALLCLOCK WARDROBE WASHBASIN WASHINGMACHINE WATERBOTTLE WATERCAN WHEEL WHEELBARROW WHISK WICK WINCH WINDMILL WINDSHIELD WINEGLASS WIRE WORKBENCH WREATH WRISTWATCH YARN YOYO ZIPPER',
+          Place: 'HOSPITAL AIRPORT STADIUM LIBRARY UNIVERSITY RESTAURANT CINEMA SUPERMARKET PHARMACY BAKERY MUSEUM GALLERY THEATER CASINO HOTEL MOTEL STATION GARAGE FACTORY WAREHOUSE OFFICE SCHOOL COLLEGE CHURCH TEMPLE MOSQUE PARK GARDEN ACADEMY ALLEY AMPHITHEATER AMUSEMENT ANCHORAGE APARTMENT ARCADE ARENA ARMORY ARSENAL ASYLUM AUDITORIUM AVENUE BAKERYSHOP BALLPARK BALLROOM BANK BANQUET BARN BARRACKS BASEMENT BASILICA BATHHOUSE BAZAAR BEACHFRONT BELFRY BISTRO BOARDWALK BOATHOUSE BOOKSTORE BORDER BOTANICAL BOULEVARD BOUTIQUE BOWLINGALLEY BREWERY BRIDGE BROADWAY BUNGALOW BUNKER BURROW CABIN CAFE CAFETERIA CAMPGROUND CAMPUS CANAL CANTEEN CAPITOL CARAVANSERAI CARNIVAL CARPARK CARWASH CASTLE CATACOMB CATHEDRAL CEMETERY CHALET CHAPEL CHATEAU CHECKPOINT CHIMNEY CHURCHYARD CIRCUS CITADEL CITYHALL CLASSROOM CLINIC CLOISTER CLUBHOUSE COFFEEHOUSE CONSERVATORY CONVENT CONVENTION COTTAGE COURTHOUSE COURTYARD COVE CREAMERY CREMATORIUM CROSSROAD CRYPT CUSTOMHOUSE DAYCARE DELICATESSEN DEPOT DINER DOCKYARD DORMITORY DRIVEIN DRUGSTORE DRYCLEANER DUNGEON EMBASSY EMPORIUM ENCAMPMENT ESTATE EXHIBITION EXPRESSWAY FAIRGROUND FARMHOUSE FERRISWHEEL FERRYPORT FIREHOUSE FIRESTATION FITNESSCLUB FLEAMARKET FOODCOURT FORGE FORTRESS FOUNDRY FRATERNITY FREEWAY GALLERYROOM GARBAGE GARDENSHOP GASSTATION GAZEBO GIFTSTORE GLACIERPARK GOLFCOURSE GRANARY GRAVEYARD GREENHOUSE GROCERY GYMNASIUM HABERDASHERY HALLWAY HAMLET HANGAR HARDWARESTORE HEADQUARTERS HEALTHCLUB HELIPORT HERITAGE HIGHWAY HOMESTEAD HOSTEL HOTELS HOVEL ICEARENA ICERINK IGLOO INFIRMARY INTERSECTION JAIL JETTIES JEWELRY JUNCTION KENNEL KIOSK KITCHENETTE LABORATORY LABYRINTH LANDFILL LAUNDROMAT LAUNDRY LECTUREHALL LIGHTHOUSE LIVINGROOM LOBBY LOCKERROOM LODGE LOFT LOOKOUT LOUNGE MALL MANOR MANSION MARKET MARKETPLACE MARINA MAUSOLEUM MEETINGHALL MILL MINARET MINE MONASTERY MONUMENT MORTUARY MOSQUES MOTELS MOTORWAY MOUNTAINTOP MOVIEHOUSE MUNICIPAL MUSEUMHALL NEWSSTAND NIGHTCLUB NURSERY OBSERVATORY OFFICEBLOCK OPERAHOUSE ORPHANAGE OUTPOST OVERPASS PALACE PANTRY PARADEGROUND PARKINGLOT PARLIAMENT PARLOR PASTURE PATIO PAVILION PAWNSHOP PENITENTIARY PENTHOUSE PETSHOP PHARMACIES PIER PIZZERIA PLANETARIUM PLAYGROUND PLAZA POLICESTATION POOLHALL PORT POSTOFFICE POWERPLANT PRESCHOOL PRISON PROMENADE QUARRY RACETRACK RAILWAY RANCH RECEPTION RECREATION REFINERY REFUGE RESERVOIR RESORT RESTAREA RESTROOM RETAIL RETIREMENT RINK ROADHOUSE ROOFTOP ROUNDABOUT RUNWAY SALON SANCTUARY SANATORIUM SAUNA SAWMILL SCHOOLHOUSE SCHOOLYARD SCRAPYARD SEAPORT SERVICE SHACK SHANTY SHED SHELTER SHIPYARD SHOESTORE SHOPPINGMALL SHOWROOM SHRINE SIDEWALK SILO SKATEPARK SKATINGRINK SLAUGHTERHOUSE SLUM SMELTER SNACKBAR SPEEDWAY STABLE STADIUMS STAGECOACH STAIRCASE STOREHOUSE SUBWAY SUPERSTORE SURGERY SWIMMINGPOOL SYNAGOGUE TAVERN TAXISTAND TEAHOUSE TEMPLES TENNISCOURT TERRACE THEMEPARK THRIFTSHOP TOLLBOOTH TOMB TOWER TOWNHALL TOYSTORE TRACKS TRADINGPOST TRAILHEAD TRAINSTATION TRAMSTOP TRANSIT TREASURY TREEHOUSE TRIBUNAL UNDERPASS UNIVERSITIES VENUE VERANDA VESTIBULE VIADUCT VILLA VILLAGE VINEYARD WAREHOUSES WATCHTOWER WATERPARK WATERTOWER WHARF WINERY WORKSHOP ZOOKEEPER',
+          Vehicle: 'AIRPLANE HELICOPTER SUBMARINE MOTORCYCLE AMBULANCE FIRETRUCK BULLDOZER EXCAVATOR FORKLIFT CARAVAN MINIBUS TAXI TRAIN TRAMWAY FERRY YACHT SPEEDBOAT KAYAK ROCKET SPACESHIP AIRSHIP BARGE BATTLESHIP BIKES BLIMP BUGGY BULLETTRAIN CABOOSE CAMPER CANOES CARRIAGE CART CATAMARAN CHARIOT CHOPPER CONVERTIBLE CORVETTE COUPE CRUISER CRUISESHIP CYCLE DESTROYER DINGHY DIRIGIBLE DOGSLED DUMPER DUMPTRUCK DUNEBUGGY ELECTRICCAR ESCALATOR FERRYBOAT FIGHTERJET FIREENGINE FLATBED FREIGHTER FRIGATE FUNICULAR GALLEON GARBAGETRUCK GLIDER GOLFCART GONDOLA GRADER HATCHBACK HAULER HEARSE HELICOPTERS HOTAIRBALLOON HOVERCRAFT HUMVEE HYDROPLANE ICEBREAKER JETLINER JETSKI JEEP JUMBOJET KART KAYAKS KETCH LANDROVER LAUNCH LIFEBOAT LIGHTRAIL LIMOUSINE LOCOMOTIVE LORRY MAILTRUCK MINIVAN MONORAIL MOPED MOTORBIKE MOTORBOAT MOTORHOME MOUNTAINBIKE MOWER NARROWBOAT OILTANKER OMNIBUS OUTRIGGER PADDLEBOAT PARAGLIDER PATROLCAR PICKUPTRUCK PLANE PONTOON PORSCHE PUSHBIKE QUADBIKE RACECAR RAILCAR RALLYCAR RICKSHAW ROADSTER ROCKETSHIP ROLLER ROWBOAT RUNABOUT SAILBOAT SCHOONER SCOOTERS SEAPLANE SEDAN SEMI SIDECAR SKIDOO SKIFF SLEDDING SLEIGH SNOWMOBILE SNOWPLOW SPACECRAFT SPEEDBOATS SPORTSCAR STEAMBOAT STEAMROLLER STREETCAR SUBMERSIBLE SUBWAYCAR SUPERCAR TANK TANKER TAXICAB TENDER TILLER TOBOGGAN TOWTRUCK TRACTORS TRAILBIKE TRAM TRANSITVAN TRAWLER TROLLEY TROLLEYBUS TRUCK TUGBOAT UNICYCLE VESPA WATERCRAFT WHEELCHAIR WINNEBAGO YACHTS ZEPPELIN',
+          Clothing: 'JACKET SWEATER HOODIE TSHIRT TROUSERS JEANS SHORTS SKIRT DRESS BLAZER OVERCOAT RAINCOAT SNEAKERS SANDALS BOOTS SLIPPERS SOCKS GLOVES SCARF BEANIE BASEBALLCAP NECKTIE PAJAMAS ANORAK ARMBAND ASCOT ATHLEISURE BACKPACKS BALACLAVA BALLGOWN BANDANA BATHROBE BATHINGSUIT BERET BIKINI BLAZERS BLOUSE BODICE BODYSUIT BOLERO BONNET BOOTIES BOWLER BOWTIE BOXERS BRACES BREASTPLATE BRIEFS BROGUES CAFTAN CAMISOLE CAPE CAPRI CARDIGAN CARGO CARGOPANTS CASUAL CASSOCK CATSUIT CHAPS CHINOS CLOGS COAT CORSET COSTUME COVERALL COWBOYHAT CRINOLINE CROCS CROPTOP CUFFLINKS CULOTTES CUMMERBUND DENIM DIAPER DIRNDL DUNGAREES EARINGS EARMUFFS EVENINGGOWN FEDORA FLANNEL FLATS FLEECE FLIPFLOPS FOOTWEAR FROCK FURCOAT GAITER GALOSHES GARTER GAUNTLET GILET GINGHAM GIRDLE GOWN GREATCOAT GYMWEAR HAIRBAND HALTER HARDHAT HEADBAND HEADDRESS HEADSCARF HEELS HIGHHEELS HIPSTERS HOOD HOODIES HOSIERY HOUSECOAT JACKETS JEANSWEAR JERSEY JODHPURS JOGGERS JUMPER JUMPSUIT KILT KIMONO KNICKERS KNITWEAR LABCOAT LACE LEGGINGS LEOTARD LINGERIE LOAFERS LOINCLOTH LONGSLEEVE LOUNGEWEAR MACKINTOSH MANTILLA MAXIDRESS MINISKIRT MITTENS MOCCASIN MONOCLE MUFFLER MULES NIGHTGOWN NIGHTSHIRT NIGHTWEAR OVERALLS OVERCOATS OVERSHOE OXFORDS PAJAMA PANTALOONS PANTIES PANTS PANTYHOSE PARKA PEACOAT PETTICOAT PINAFORE POLOSHIRT PONCHO PULLOVER PUMPS PYJAMAS QUILTED RAINBOOTS RAINCOATS ROMPER RUNNINGSHOE SANDAL SAREE SARI SARONG SASH SCARVES SCHOOLUNIFORM SCRUBS SHAWL SHEATH SHIFT SHIRT SHIRTWAIST SHOELACE SHOES SHORTSLEEVE SHORTSUIT SINGLET SKIRTS SLACKS SLEEPWEAR SLIPPERSWEAR SMOCK SNEAKER SNOWBOOT SNOWSUIT SOCK SOFTSHELL SOMBRERO SPANDEX SPORTSBRA STETSON STILETTO STOCKING STOCKINGS STOLE SUIT SUNHAT SUNSUIT SUSPENDERS SWEATERWEAR SWEATBAND SWEATPANTS SWEATSHIRT SWEATSUIT SWIMSUIT SWIMTRUNKS TAILCOAT TANKTOP TARBOOSH TARTAN TEDDY TIARA TIGHTS TOPHAT TRACKSUIT TRAINERS TRENCHCOAT TROUSER TRUNKS TUNIC TURBAN TURTLENECK TUTU TUXEDO TWEED UNDERPANTS UNDERSHIRT UNDERWEAR UNIFORM VELVET VEST WAISTCOAT WATCHES WEDDINGDRESS WELLINGTONS WETSUIT WINDBREAKER WINDCHEATER WINGTIP WINTERCOAT WORKBOOTS WRAP WRISTBAND ZIPPERHOODIE',
+          Weather: 'THUNDERSTORM HURRICANE BLIZZARD DROUGHT HEATWAVE FROSTBITE SNOWFLAKE RAINDROP DRIZZLE GALE CYCLONE HUMIDITY FORECAST AFTERGLOW AIRMASS ANTICYCLONE ARCTIC ATMOSPHERE AURORA AUTUMN BAROMETRIC BLACKICE BLUSTERY BOREALIS BREEZY CALM CHILL CHILLY CHINOOK CLEAR CLIMATE CLOUDY CLOUDBURST COLDWAVE CONDENSATION CONVECTION COOLNESS CUMULONIMBUS CUMULUS CYCLONIC DAMPNESS DAWN DAYBREAK DELUGE DEWPOINT DOWNPOUR DRAFTY DUSTDEVIL DUSTSTORM EASTERLY EQUINOX EVAPORATION EYEWALL FLASHFLOOD FLURRY FOGGY FREEZE FREEZING FRONT FROSTY GALEFORCE GLOOMY GRAUPEL GUST GUSTY HAIL HAILSTORM HALO HAZE HAZY HEATINDEX HIGHPRESSURE HOARFROST HUMID HYGROMETER ICESTORM INVERSION ISOBAR JETSTREAM KELVIN LANDSPOUT LIGHTNINGBOLT LOWPRESSURE MACROBURST MARITIME MICROBURST MILD MISTY MONSOONAL MUGGY NIMBUS OVERCAST OZONE PERMAFROST POLAR PRECIPITATION PRESSURE RAIN RAINFALL RAINSHOWER RAINSTORM RAINY RIME SANDSTORM SCORCHER SEABREEZE SEASON SHOWERY SLEET SLUSH SMOG SNOW SNOWBANK SNOWFALLS SNOWFLURRY SNOWSTORM SNOWY SOLSTICE SQUALL STEAMY STORM STORMY STRATUS SUBZERO SULTRY SUMMER SUNNY SUNSHINE SUPERCELL SWELTERING TEMPERATE TEMPERATURE THAW THERMAL THUNDERBOLT THUNDERCLOUD THUNDERHEAD THUNDERSHOWER THUNDEROUS TIDALWAVE TORNADOES TRADEWINDS TROPICAL TSUNAMI TURBULENCE TWISTER TYPHOONS ULTRAVIOLET UPDRAFT VAPOR VISIBILITY WARMFRONT WATERSPOUT WEATHERVANE WESTERLY WHIRLWIND WHITEOUT WIND WINDCHILL WINDGUST WINDSPEED WINDSTORM WINDY WINTER WINTERY ZEPHYRS'
         };
         this.words = [];
         for (const [cat, list] of Object.entries(bank)) {
           for (const w of list.split(' ')) this.words.push({ w, c: cat });
         }
-        this.bag = [];
+        const savedBag = Storage.getDeck('hangman');
+        this.bag = (savedBag && savedBag.length) ? savedBag : [];
         this.reset();
       }
       reset() {
@@ -2370,7 +2582,9 @@
           }
         }
         const pick = this.bag.pop();
-        this.word = pick.w; this.hint = pick.c; this.guessed = new Set(); this.wrong = 0; this.fin = false;
+        Storage.setDeck('hangman', this.bag);
+        this.word = pick.w; this.hint = pick.c; this.guessed = new Set(); this.wrong = 0;
+        this.timeLeft = 45.0; this.lastSec = 45; this.fin = false;
         this._comp(); this._hud();
       }
       _comp() {
@@ -2383,7 +2597,7 @@
         }
       }
       resize(w, h) { this.w = w; this.h = h; this._comp(); }
-      _hud() { this.cb.updateHud([{ label: 'Hint', value: this.hint }, { label: 'Lives', value: `${6 - this.wrong}/6` }]); }
+      _hud() { this.cb.updateHud([{ label: 'Hint', value: this.hint }, { label: 'Lives', value: `${6 - this.wrong}/6` }, { label: 'Time', value: `${Math.ceil(this.timeLeft || 0)}s` }]); }
       onPointerDown(x, y) {
         if (this.fin) return;
         for (const k of this.keys) if (x >= k.x && x <= k.x + k.w && y >= k.y && y <= k.y + k.h && !this.guessed.has(k.ch)) {
@@ -2398,7 +2612,22 @@
           return;
         }
       }
-      update() {}
+      update(dt) {
+        if (this.fin) return;
+        this.timeLeft -= dt;
+        const sec = Math.max(0, Math.ceil(this.timeLeft));
+        if (sec !== this.lastSec) {
+          this.lastSec = sec;
+          if (sec <= 5 && sec > 0) AudioSys.hit();
+          this._hud();
+        }
+        if (this.timeLeft <= 0) {
+          this.timeLeft = 0; this.fin = true;
+          Storage.saveGame('hangman', g => { g.losses++; return false; });
+          AudioSys.lose();
+          this.cb.gameOver({ title: "Time's Up!", subtitle: 'Cyber Hangman', primaryLabel: 'Word', primaryVal: this.word, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.hangman.wins), isRecord: false, summary: `Out of time! The word was ${this.word}.` });
+        }
+      }
       render() {
         const ctx = this.ctx; ctx.fillStyle = '#060913'; ctx.fillRect(0, 0, this.w, this.h);
         const gx = this.w * 0.5 - 60, gy = this.h < 480 ? 18 : 38;
@@ -2427,6 +2656,15 @@
           ctx.fillStyle = '#fff'; ctx.font = '700 15px Inter, sans-serif'; ctx.fillText(k.ch, k.x + k.w * 0.5, k.y + k.h * 0.5);
         }
       }
+      exportState() {
+        return { opts: {}, word: this.word, hint: this.hint, guessed: [...this.guessed], wrong: this.wrong, timeLeft: this.timeLeft };
+      }
+      importState(s) {
+        if (!s || !s.word) return;
+        this.word = s.word; this.hint = s.hint || 'Word'; this.guessed = new Set(s.guessed || []);
+        this.wrong = s.wrong || 0; this.timeLeft = s.timeLeft ?? 45; this.lastSec = Math.ceil(this.timeLeft); this.fin = false;
+        this._hud();
+      }
     }
 
     /* ==================== 7B. GAME 10: 30 SECONDS / WORD RUSH ==================== */
@@ -2445,7 +2683,7 @@
         this.reset();
       }
       _buildBank() {
-        this.bank = ["Cape Town", "Johannesburg", "Durban", "Pretoria", "Bloemfontein", "Port Elizabeth", "Soweto", "Sandton", "Table Mountain", "Kruger National Park", "Robben Island", "Drakensberg", "Blyde River Canyon", "Garden Route", "Springboks", "Bafana Bafana", "Proteas", "Nelson Mandela", "Desmond Tutu", "Trevor Noah", "Siya Kolisi", "Miriam Makeba", "Hugh Masekela", "Black Coffee", "Tyla", "Nasty C", "Cassper Nyovest", "DJ Maphorisa", "Biltong", "Boerewors", "Braai", "Chakalaka", "Pap", "Bunny Chow", "Koeksister", "Vetkoek", "Bobotie", "Malva Pudding", "Rooibos Tea", "Umngqusho", "Mogodu", "Amasi", "Mageu", "Rusks", "Samosa", "Victoria Falls", "Kilimanjaro", "Sahara Desert", "Nile River", "Serengeti", "Cairo", "Nairobi", "Lagos", "Accra", "Addis Ababa", "Casablanca", "Marrakesh", "Zanzibar", "Madagascar", "Mauritius", "Seychelles", "Gauteng", "KwaZulu-Natal", "Western Cape", "Mpumalanga", "Limpopo", "Free State", "North West", "Eastern Cape", "Rand", "Kruger", "Load Shedding", "Taxi Rank", "Minibus Taxi", "Gautrain", "OR Tambo Airport", "V&A Waterfront", "Durban Beachfront", "Gold Reef City", "Sun City", "uShaka Marine World", "Cradle of Humankind", "Cape Point", "London", "Paris", "New York", "Tokyo", "Dubai", "Sydney", "Rome", "Barcelona", "Amsterdam", "Berlin", "Madrid", "Lisbon", "Athens", "Istanbul", "Bangkok", "Singapore", "Seoul", "Hong Kong", "Beijing", "Shanghai", "Mumbai", "New Delhi", "Toronto", "Vancouver", "Los Angeles", "Miami", "Chicago", "Las Vegas", "San Francisco", "Rio de Janeiro", "Buenos Aires", "Mexico City", "Havana", "Kingston", "Eiffel Tower", "Statue of Liberty", "Great Wall of China", "Taj Mahal", "Colosseum", "Pyramids of Giza", "Big Ben", "Sydney Opera House", "Golden Gate Bridge", "Mount Everest", "Amazon Rainforest", "Grand Canyon", "Niagara Falls", "Machu Picchu", "Petra", "Acropolis", "Stonehenge", "Burj Khalifa", "Louvre Museum", "Hollywood Sign", "Times Square", "Elon Musk", "Cristiano Ronaldo", "Lionel Messi", "Neymar", "Kylian Mbappe", "Mohamed Salah", "Sadio Mane", "LeBron James", "Michael Jordan", "Steph Curry", "Serena Williams", "Roger Federer", "Rafael Nadal", "Usain Bolt", "Lewis Hamilton", "Max Verstappen", "Tiger Woods", "Muhammad Ali", "Mike Tyson", "Floyd Mayweather", "Beyonce", "Taylor Swift", "Rihanna", "Drake", "Eminem", "Kendrick Lamar", "Kanye West", "The Weeknd", "Bruno Mars", "Ed Sheeran", "Adele", "Shakira", "Justin Bieber", "Ariana Grande", "Billie Eilish", "Burna Boy", "Wizkid", "Davido", "Bob Marley", "Michael Jackson", "Whitney Houston", "Elvis Presley", "The Beatles", "Dwayne Johnson", "Kevin Hart", "Will Smith", "Tom Cruise", "Leonardo DiCaprio", "Jackie Chan", "Morgan Freeman", "Denzel Washington", "Zendaya", "Tom Holland", "Scarlett Johansson", "Robert Downey Jr", "Chris Hemsworth", "Albert Einstein", "Isaac Newton", "Marie Curie", "Martin Luther King", "Barack Obama", "Oprah Winfrey", "Cleopatra", "Julius Caesar", "Napoleon", "Abraham Lincoln", "Queen Elizabeth", "Steve Jobs", "Bill Gates", "The Lion King", "Black Panther", "Spider-Man", "Batman", "Superman", "Iron Man", "Captain America", "Thor", "The Avengers", "Harry Potter", "Titanic", "Avatar", "Frozen", "Shrek", "Toy Story", "Finding Nemo", "Moana", "Encanto", "Kung Fu Panda", "Fast & Furious", "Jurassic Park", "Star Wars", "The Matrix", "Inception", "Interstellar", "The Godfather", "Home Alone", "Mrs Doubtfire", "Coming to America", "Black-ish", "The Simpsons", "SpongeBob", "Tom and Jerry", "Scooby-Doo", "Mickey Mouse", "Bugs Bunny", "Pikachu", "Mario", "Sonic the Hedgehog", "James Bond", "Indiana Jones", "Sherlock Holmes", "Dracula", "Frankenstein", "Cinderella", "Snow White", "Aladdin", "Beauty and the Beast", "The Little Mermaid", "Mulan", "Coco", "Inside Out", "Despicable Me", "Minions", "Ice Age", "Zootopia", "Stranger Things", "Squid Game", "Money Heist", "Breaking Bad", "Friends", "The Office", "Wednesday", "Pizza", "Burger", "Cheeseburger", "Hot Dog", "French Fries", "Fried Chicken", "Tacos", "Burrito", "Nachos", "Spaghetti", "Lasagna", "Macaroni and Cheese", "Sushi", "Ramen", "Dumplings", "Fried Rice", "Curry", "Steak", "Pork Ribs", "Lamb Chops", "Roast Chicken", "Fish and Chips", "Calamari", "Prawns", "Lobster", "Ice Cream", "Chocolate Cake", "Cheesecake", "Donut", "Cupcake", "Brownie", "Pancakes", "Waffles", "Croissant", "Apple Pie", "Milkshake", "Smoothie", "Lemonade", "Orange Juice", "Apple Juice", "Coffee", "Cappuccino", "Espresso", "Hot Chocolate", "Green Tea", "Soda", "Sparkling Water", "Popcorn", "Potato Chips", "Pretzel", "Peanut Butter", "Jam", "Honey", "Butter", "Cheese", "Yogurt", "Scrambled Eggs", "Omelette", "Bacon", "Sausage", "Toast", "Cereal", "Oatmeal", "Avocado", "Banana", "Strawberry", "Watermelon", "Pineapple", "Mango", "Grapes", "Orange", "Apple", "Blueberry", "Cherry", "Peach", "Coconut", "Lemon", "Lime", "Tomato", "Potato", "Onion", "Garlic", "Carrot", "Broccoli", "Spinach", "Cucumber", "Mushroom", "Corn", "Elephant", "Lion", "Tiger", "Leopard", "Cheetah", "Giraffe", "Zebra", "Hippopotamus", "Rhinoceros", "Buffalo", "Hyena", "Kangaroo", "Koala", "Panda", "Gorilla", "Chimpanzee", "Monkey", "Baboon", "Meerkat", "Penguin", "Polar Bear", "Grizzly Bear", "Wolf", "Fox", "Deer", "Moose", "Camel", "Horse", "Donkey", "Cow", "Sheep", "Goat", "Pig", "Chicken", "Rooster", "Duck", "Goose", "Turkey", "Ostrich", "Eagle", "Hawk", "Owl", "Parrot", "Flamingo", "Peacock", "Swan", "Pigeon", "Hummingbird", "Crow", "Shark", "Whale", "Dolphin", "Octopus", "Jellyfish", "Crab", "Starfish", "Seahorse", "Turtle", "Crocodile", "Alligator", "Snake", "Cobra", "Python", "Lizard", "Chameleon", "Frog", "Toad", "Butterfly", "Honeybee", "Ant", "Spider", "Scorpion", "Mosquito", "Ladybug", "Dragonfly", "Grasshopper", "Snail", "Worm", "Rainbow", "Thunderstorm", "Lightning", "Tornado", "Hurricane", "Earthquake", "Volcano", "Tsunami", "Waterfall", "Glacier", "Island", "Peninsula", "Coral Reef", "Rainforest", "Savanna", "Tundra", "Swamp", "Sunrise", "Sunset", "Full Moon", "Eclipse", "Shooting Star", "Galaxy", "Milky Way", "Northern Lights", "Soccer", "Football", "Basketball", "Rugby", "Cricket", "Tennis", "Golf", "Baseball", "Volleyball", "Netball", "Hockey", "Ice Hockey", "Table Tennis", "Badminton", "Squash", "Boxing", "Wrestling", "Karate", "Judo", "Taekwondo", "Gymnastics", "Swimming", "Diving", "Water Polo", "Surfing", "Skateboarding", "Snowboarding", "Skiing", "Ice Skating", "Cycling", "Mountain Biking", "Marathon", "Sprinting", "Long Jump", "High Jump", "Pole Vault", "Archery", "Fencing", "Rowing", "Weightlifting", "Bowling", "Billiards", "Darts", "Chess", "Checkers", "Ludo", "Snakes and Ladders", "Monopoly", "Scrabble", "Uno", "Dominoes", "Poker", "Blackjack", "Sudoku", "Crossword", "Jigsaw Puzzle", "Hide and Seek", "Tag", "Hopscotch", "Jump Rope", "Tug of War", "Penalty Kick", "Corner Kick", "Home Run", "Slam Dunk", "Touchdown", "Try Line", "World Cup", "Olympics", "Champions League", "Wimbledon", "Super Bowl", "Formula One", "Tour de France", "Guitar", "Electric Guitar", "Acoustic Guitar", "Piano", "Keyboard", "Drums", "Violin", "Cello", "Trumpet", "Saxophone", "Flute", "Clarinet", "Trombone", "Harp", "Accordion", "Harmonica", "Banjo", "Ukulele", "Microphone", "Headphones", "Speaker", "Turntable", "Concert", "Music Festival", "Choir", "Orchestra", "Amapiano", "Hip Hop", "R&B", "Pop Music", "Rock and Roll", "Jazz", "Blues", "Reggae", "Gospel", "Country Music", "Classical Music", "Opera", "Karaoke", "Music Video", "Album", "Playlist", "Chorus", "Smartphone", "Laptop", "Tablet", "Desktop Computer", "Television", "Smart TV", "Remote Control", "Game Console", "Controller", "Virtual Reality", "Smartwatch", "Charger", "Power Bank", "Extension Cord", "Wi-Fi Router", "Bluetooth", "Internet", "Email", "Password", "Screenshot", "Selfie", "Emoji", "Refrigerator", "Freezer", "Microwave", "Toaster", "Kettle", "Blender", "Coffee Maker", "Air Fryer", "Washing Machine", "Dryer", "Dishwasher", "Vacuum Cleaner", "Iron", "Ironing Board", "Ceiling Fan", "Air Conditioner", "Heater", "Lamp", "Flashlight", "Candle", "Matches", "Lighter", "Batteries", "Toothbrush", "Toothpaste", "Soap", "Shampoo", "Towel", "Hair Dryer", "Comb", "Hairbrush", "Mirror", "Razor", "Perfume", "Deodorant", "Sunscreen", "Band-Aid", "Thermometer", "Stethoscope", "Wheelchair", "Backpack", "Suitcase", "Wallet", "Handbag", "Sunglasses", "Eyeglasses", "Wristwatch", "Necklace", "Bracelet", "Earrings", "Wedding Ring", "Umbrella", "Raincoat", "Jacket", "Hoodie", "Sweater", "Jeans", "Shorts", "Sneakers", "Sandals", "Flip Flops", "Boots", "High Heels", "Socks", "Belt", "Hat", "Baseball Cap", "Beanie", "Scarf", "Gloves", "Pillow", "Blanket", "Mattress", "Curtains", "Carpet", "Sofa", "Armchair", "Dining Table", "Bookshelf", "Wardrobe", "Drawer", "Hanger", "Clock", "Calendar", "Notebook", "Pencil", "Ballpoint Pen", "Highlighter", "Eraser", "Ruler", "Scissors", "Stapler", "Tape", "Glue", "Envelope", "Stamp", "Passport", "Driver's License", "Boarding Pass", "Receipt", "Credit Card", "Keychain", "Padlock", "Hammer", "Screwdriver", "Wrench", "Pliers", "Saw", "Drill", "Tape Measure", "Ladder", "Wheelbarrow", "Lawnmower", "Garden Hose", "Flowerpot", "Broom", "Mop", "Bucket", "Dustpan", "Hospital", "Clinic", "Pharmacy", "School", "University", "Library", "Museum", "Art Gallery", "Cinema", "Theater", "Stadium", "Gym", "Swimming Pool", "Shopping Mall", "Supermarket", "Bakery", "Butcher", "Restaurant", "Cafe", "Hotel", "Resort", "Airport", "Train Station", "Bus Stop", "Harbor", "Lighthouse", "Gas Station", "Car Wash", "Mechanic Shop", "Bank", "Post Office", "Police Station", "Fire Station", "Courthouse", "City Hall", "Embassy", "Church", "Mosque", "Temple", "Zoo", "Aquarium", "Theme Park", "Water Park", "Playground", "Campsite", "Farm", "Barn", "Greenhouse", "Vineyard", "Factory", "Warehouse", "Skyscraper", "Bridge", "Tunnel", "Highway", "Roundabout", "Crosswalk", "Parking Garage", "Balcony", "Basement", "Attic", "Kitchen", "Living Room", "Bedroom", "Bathroom", "Garage", "Backyard", "Patio", "Doctor", "Nurse", "Surgeon", "Dentist", "Pharmacist", "Paramedic", "Veterinarian", "Teacher", "Principal", "Professor", "Librarian", "Scientist", "Astronaut", "Engineer", "Architect", "Programmer", "Web Developer", "Graphic Designer", "Photographer", "Journalist", "News Anchor", "Actor", "Director", "Singer", "Dancer", "DJ", "Chef", "Baker", "Waiter", "Barista", "Bartender", "Farmer", "Gardener", "Fisherman", "Carpenter", "Plumber", "Electrician", "Mechanic", "Builder", "Painter", "Pilot", "Flight Attendant", "Captain", "Bus Driver", "Truck Driver", "Taxi Driver", "Train Conductor", "Police Officer", "Detective", "Firefighter", "Soldier", "Lifeguard", "Security Guard", "Lawyer", "Judge", "Accountant", "Banker", "Real Estate Agent", "Barber", "Hairdresser", "Tailor", "Coach", "Referee", "Bicycle", "Tricycle", "Motorcycle", "Scooter", "Skateboard", "Sedan", "SUV", "Pickup Truck", "Van", "Sports Car", "Race Car", "Convertible", "Limousine", "Taxi", "Police Car", "Ambulance", "Fire Truck", "Garbage Truck", "School Bus", "Double-Decker Bus", "Tram", "Subway", "High-Speed Train", "Freight Train", "Airplane", "Private Jet", "Helicopter", "Hot Air Balloon", "Glider", "Space Shuttle", "Rocket", "Sailboat", "Speedboat", "Yacht", "Cruise Ship", "Ferry", "Canoe", "Kayak", "Jet Ski", "Submarine", "Tractor", "Bulldozer", "Excavator", "Crane", "Forklift", "Golf Cart", "Birthday Party", "Wedding", "Anniversary", "Graduation", "Baby Shower", "Housewarming", "Christmas", "New Year's Eve", "Easter", "Valentine's Day", "Halloween", "Thanksgiving", "Black Friday", "Weekend", "Summer Holiday", "Winter Break", "Road Trip", "Camping Trip", "Picnic", "Barbecue", "Family Dinner", "Sleepover", "Movie Night", "Game Night", "Traffic Jam", "Rush Hour", "Power Outage", "Alarm Clock", "Morning Routine", "Homework", "Final Exam", "Report Card", "Job Interview", "Promotion", "Retirement", "Daydreaming", "Nightmare", "Deja Vu", "Surprise Party", "Secret", "Promise", "Gossip", "Compliment", "Apology", "Handshake", "High Five", "Fist Bump", "Hug", "Laughter", "Sneeze", "Yawn", "Hiccup", "Sunburn", "Brain Freeze", "Jet Lag", "Homesickness", "Nostalgia", "Luck", "Superstition", "Gravity", "Magnet", "Shadow", "Echo", "Reflection", "Horizon", "Compass", "Telescope", "Microscope", "Treasure Map", "Time Machine", "Invisible Cloak", "Magic Wand", "Crystal Ball", "Fairy Tale", "Superpower", "Robot", "Artificial Intelligence", "Satellite", "Solar Panel", "Wind Turbine", "Recycling", "Climate Change", "Pocket Money", "Piggy Bank", "Tooth Fairy", "Santa Claus", "Easter Bunny", "Snowman", "Sandcastle", "Hammock", "Bonfire", "Marshmallows", "S'mores", "Hot Tub", "Sauna", "Spa Day", "Massage", "Manicure", "Pedicure", "Tattoo", "Piercing", "Freckles", "Dimples", "Mustache", "Beard", "Ponytail", "Braids", "Dreadlocks", "Afro", "Suit and Tie", "Tuxedo", "Wedding Dress", "Lab Coat", "Hard Hat", "Safety Vest", "Life Jacket", "Seatbelt", "Airbag", "Steering Wheel", "Rearview Mirror", "Windshield Wiper", "Headlights", "Horn", "Flat Tire", "Spare Wheel", "Petrol Pump", "Toll Gate", "Speed Bump", "Traffic Light", "Zebra Crossing", "Billboards", "Escalator", "Elevator", "Revolving Door", "Automatic Door", "Doorbell", "Welcome Mat", "Mailbox", "Fence", "Swimming Goggles", "Snorkel", "Flippers", "Surfboard", "Boogie Board", "Beach Ball", "Frisbee", "Kite", "Yo-Yo", "Spinning Top", "Rubik's Cube", "Playing Cards", "Dice", "Trophy", "Gold Medal", "Silver Medal", "Bronze Medal", "Whistle", "Stopwatch", "Scoreboard", "Stadium Lights", "Cheerleader", "Mascot", "Autograph", "Paparazzi", "Red Carpet", "Oscar Award", "Grammy Award", "Stage", "Spotlight", "Curtain Call", "Encore", "Standing Ovation", "Magic Trick", "Juggler", "Clown", "Acrobat", "Roller Coaster", "Ferris Wheel", "Bumper Cars", "Haunted House", "Cotton Candy", "Caramel Apple", "Bungee Jumping", "Skydiving", "Zip Line", "Rock Climbing", "Hiking Boots", "Sleeping Bag", "Thermos", "Cooler Box", "Ice Pack", "Picnic Basket", "Tablecloth", "Napkin", "Fork", "Knife", "Spoon", "Chopsticks", "Teapot", "Mug", "Wine Glass", "Straw", "Ice Cube", "Apron", "Oven Mitt", "Rolling Pin", "Frying Pan", "Saucepan", "Cutting Board", "Grater", "Whisk", "Spatula", "Ladle", "Can Opener", "Corkscrew", "Trash Can", "Recycling Bin", "Paper Towel", "Tissue Box", "Laundry Basket", "Clothespin"];
+        this.bank = ["Cape Town", "Johannesburg", "Durban", "Pretoria", "Bloemfontein", "Port Elizabeth", "Soweto", "Sandton", "Table Mountain", "Kruger National Park", "Robben Island", "Drakensberg", "Blyde River Canyon", "Garden Route", "Springboks", "Bafana Bafana", "Proteas", "Nelson Mandela", "Desmond Tutu", "Trevor Noah", "Siya Kolisi", "Miriam Makeba", "Hugh Masekela", "Black Coffee", "Tyla", "Nasty C", "Cassper Nyovest", "DJ Maphorisa", "Biltong", "Boerewors", "Braai", "Chakalaka", "Pap", "Bunny Chow", "Koeksister", "Vetkoek", "Bobotie", "Malva Pudding", "Rooibos Tea", "Umngqusho", "Mogodu", "Amasi", "Mageu", "Rusks", "Samosa", "Victoria Falls", "Kilimanjaro", "Sahara Desert", "Nile River", "Serengeti", "Cairo", "Nairobi", "Lagos", "Accra", "Addis Ababa", "Casablanca", "Marrakesh", "Zanzibar", "Madagascar", "Mauritius", "Seychelles", "Gauteng", "KwaZulu-Natal", "Western Cape", "Mpumalanga", "Limpopo", "Free State", "North West", "Eastern Cape", "Rand", "Kruger", "Load Shedding", "Taxi Rank", "Minibus Taxi", "Gautrain", "OR Tambo Airport", "V&A Waterfront", "Durban Beachfront", "Gold Reef City", "Sun City", "uShaka Marine World", "Cradle of Humankind", "Cape Point", "London", "Paris", "New York", "Tokyo", "Dubai", "Sydney", "Rome", "Barcelona", "Amsterdam", "Berlin", "Madrid", "Lisbon", "Athens", "Istanbul", "Bangkok", "Singapore", "Seoul", "Hong Kong", "Beijing", "Shanghai", "Mumbai", "New Delhi", "Toronto", "Vancouver", "Los Angeles", "Miami", "Chicago", "Las Vegas", "San Francisco", "Rio de Janeiro", "Buenos Aires", "Mexico City", "Havana", "Kingston", "Eiffel Tower", "Statue of Liberty", "Great Wall of China", "Taj Mahal", "Colosseum", "Pyramids of Giza", "Big Ben", "Sydney Opera House", "Golden Gate Bridge", "Mount Everest", "Amazon Rainforest", "Grand Canyon", "Niagara Falls", "Machu Picchu", "Petra", "Acropolis", "Stonehenge", "Burj Khalifa", "Louvre Museum", "Hollywood Sign", "Times Square", "Elon Musk", "Cristiano Ronaldo", "Lionel Messi", "Neymar", "Kylian Mbappe", "Mohamed Salah", "Sadio Mane", "LeBron James", "Michael Jordan", "Steph Curry", "Serena Williams", "Roger Federer", "Rafael Nadal", "Usain Bolt", "Lewis Hamilton", "Max Verstappen", "Tiger Woods", "Muhammad Ali", "Mike Tyson", "Floyd Mayweather", "Beyonce", "Taylor Swift", "Rihanna", "Drake", "Eminem", "Kendrick Lamar", "Kanye West", "The Weeknd", "Bruno Mars", "Ed Sheeran", "Adele", "Shakira", "Justin Bieber", "Ariana Grande", "Billie Eilish", "Burna Boy", "Wizkid", "Davido", "Bob Marley", "Michael Jackson", "Whitney Houston", "Elvis Presley", "The Beatles", "Dwayne Johnson", "Kevin Hart", "Will Smith", "Tom Cruise", "Leonardo DiCaprio", "Jackie Chan", "Morgan Freeman", "Denzel Washington", "Zendaya", "Tom Holland", "Scarlett Johansson", "Robert Downey Jr", "Chris Hemsworth", "Albert Einstein", "Isaac Newton", "Marie Curie", "Martin Luther King", "Barack Obama", "Oprah Winfrey", "Cleopatra", "Julius Caesar", "Napoleon", "Abraham Lincoln", "Queen Elizabeth", "Steve Jobs", "Bill Gates", "The Lion King", "Black Panther", "Spider-Man", "Batman", "Superman", "Iron Man", "Captain America", "Thor", "The Avengers", "Harry Potter", "Titanic", "Avatar", "Frozen", "Shrek", "Toy Story", "Finding Nemo", "Moana", "Encanto", "Kung Fu Panda", "Fast & Furious", "Jurassic Park", "Star Wars", "The Matrix", "Inception", "Interstellar", "The Godfather", "Home Alone", "Mrs Doubtfire", "Coming to America", "Black-ish", "The Simpsons", "SpongeBob", "Tom and Jerry", "Scooby-Doo", "Mickey Mouse", "Bugs Bunny", "Pikachu", "Mario", "Sonic the Hedgehog", "James Bond", "Indiana Jones", "Sherlock Holmes", "Dracula", "Frankenstein", "Cinderella", "Snow White", "Aladdin", "Beauty and the Beast", "The Little Mermaid", "Mulan", "Coco", "Inside Out", "Despicable Me", "Minions", "Ice Age", "Zootopia", "Stranger Things", "Squid Game", "Money Heist", "Breaking Bad", "Friends", "The Office", "Wednesday", "Pizza", "Burger", "Cheeseburger", "Hot Dog", "French Fries", "Fried Chicken", "Tacos", "Burrito", "Nachos", "Spaghetti", "Lasagna", "Macaroni and Cheese", "Sushi", "Ramen", "Dumplings", "Fried Rice", "Curry", "Steak", "Pork Ribs", "Lamb Chops", "Roast Chicken", "Fish and Chips", "Calamari", "Prawns", "Lobster", "Ice Cream", "Chocolate Cake", "Cheesecake", "Donut", "Cupcake", "Brownie", "Pancakes", "Waffles", "Croissant", "Apple Pie", "Milkshake", "Smoothie", "Lemonade", "Orange Juice", "Apple Juice", "Coffee", "Cappuccino", "Espresso", "Hot Chocolate", "Green Tea", "Soda", "Sparkling Water", "Popcorn", "Potato Chips", "Pretzel", "Peanut Butter", "Jam", "Honey", "Butter", "Cheese", "Yogurt", "Scrambled Eggs", "Omelette", "Bacon", "Sausage", "Toast", "Cereal", "Oatmeal", "Avocado", "Banana", "Strawberry", "Watermelon", "Pineapple", "Mango", "Grapes", "Orange", "Apple", "Blueberry", "Cherry", "Peach", "Coconut", "Lemon", "Lime", "Tomato", "Potato", "Onion", "Garlic", "Carrot", "Broccoli", "Spinach", "Cucumber", "Mushroom", "Corn", "Elephant", "Lion", "Tiger", "Leopard", "Cheetah", "Giraffe", "Zebra", "Hippopotamus", "Rhinoceros", "Buffalo", "Hyena", "Kangaroo", "Koala", "Panda", "Gorilla", "Chimpanzee", "Monkey", "Baboon", "Meerkat", "Penguin", "Polar Bear", "Grizzly Bear", "Wolf", "Fox", "Deer", "Moose", "Camel", "Horse", "Donkey", "Cow", "Sheep", "Goat", "Pig", "Chicken", "Rooster", "Duck", "Goose", "Turkey", "Ostrich", "Eagle", "Hawk", "Owl", "Parrot", "Flamingo", "Peacock", "Swan", "Pigeon", "Hummingbird", "Crow", "Shark", "Whale", "Dolphin", "Octopus", "Jellyfish", "Crab", "Starfish", "Seahorse", "Turtle", "Crocodile", "Alligator", "Snake", "Cobra", "Python", "Lizard", "Chameleon", "Frog", "Toad", "Butterfly", "Honeybee", "Ant", "Spider", "Scorpion", "Mosquito", "Ladybug", "Dragonfly", "Grasshopper", "Snail", "Worm", "Rainbow", "Thunderstorm", "Lightning", "Tornado", "Hurricane", "Earthquake", "Volcano", "Tsunami", "Waterfall", "Glacier", "Island", "Peninsula", "Coral Reef", "Rainforest", "Savanna", "Tundra", "Swamp", "Sunrise", "Sunset", "Full Moon", "Eclipse", "Shooting Star", "Galaxy", "Milky Way", "Northern Lights", "Soccer", "Football", "Basketball", "Rugby", "Cricket", "Tennis", "Golf", "Baseball", "Volleyball", "Netball", "Hockey", "Ice Hockey", "Table Tennis", "Badminton", "Squash", "Boxing", "Wrestling", "Karate", "Judo", "Taekwondo", "Gymnastics", "Swimming", "Diving", "Water Polo", "Surfing", "Skateboarding", "Snowboarding", "Skiing", "Ice Skating", "Cycling", "Mountain Biking", "Marathon", "Sprinting", "Long Jump", "High Jump", "Pole Vault", "Archery", "Fencing", "Rowing", "Weightlifting", "Bowling", "Billiards", "Darts", "Chess", "Checkers", "Ludo", "Snakes and Ladders", "Monopoly", "Scrabble", "Uno", "Dominoes", "Poker", "Blackjack", "Sudoku", "Crossword", "Jigsaw Puzzle", "Hide and Seek", "Tag", "Hopscotch", "Jump Rope", "Tug of War", "Penalty Kick", "Corner Kick", "Home Run", "Slam Dunk", "Touchdown", "Try Line", "World Cup", "Olympics", "Champions League", "Wimbledon", "Super Bowl", "Formula One", "Tour de France", "Guitar", "Electric Guitar", "Acoustic Guitar", "Piano", "Keyboard", "Drums", "Violin", "Cello", "Trumpet", "Saxophone", "Flute", "Clarinet", "Trombone", "Harp", "Accordion", "Harmonica", "Banjo", "Ukulele", "Microphone", "Headphones", "Speaker", "Turntable", "Concert", "Music Festival", "Choir", "Orchestra", "Amapiano", "Hip Hop", "R&B", "Pop Music", "Rock and Roll", "Jazz", "Blues", "Reggae", "Gospel", "Country Music", "Classical Music", "Opera", "Karaoke", "Music Video", "Album", "Playlist", "Chorus", "Smartphone", "Laptop", "Tablet", "Desktop Computer", "Television", "Smart TV", "Remote Control", "Game Console", "Controller", "Virtual Reality", "Smartwatch", "Charger", "Power Bank", "Extension Cord", "Wi-Fi Router", "Bluetooth", "Internet", "Email", "Password", "Screenshot", "Selfie", "Emoji", "Refrigerator", "Freezer", "Microwave", "Toaster", "Kettle", "Blender", "Coffee Maker", "Air Fryer", "Washing Machine", "Dryer", "Dishwasher", "Vacuum Cleaner", "Iron", "Ironing Board", "Ceiling Fan", "Air Conditioner", "Heater", "Lamp", "Flashlight", "Candle", "Matches", "Lighter", "Batteries", "Toothbrush", "Toothpaste", "Soap", "Shampoo", "Towel", "Hair Dryer", "Comb", "Hairbrush", "Mirror", "Razor", "Perfume", "Deodorant", "Sunscreen", "Band-Aid", "Thermometer", "Stethoscope", "Wheelchair", "Backpack", "Suitcase", "Wallet", "Handbag", "Sunglasses", "Eyeglasses", "Wristwatch", "Necklace", "Bracelet", "Earrings", "Wedding Ring", "Umbrella", "Raincoat", "Jacket", "Hoodie", "Sweater", "Jeans", "Shorts", "Sneakers", "Sandals", "Flip Flops", "Boots", "High Heels", "Socks", "Belt", "Hat", "Baseball Cap", "Beanie", "Scarf", "Gloves", "Pillow", "Blanket", "Mattress", "Curtains", "Carpet", "Sofa", "Armchair", "Dining Table", "Bookshelf", "Wardrobe", "Drawer", "Hanger", "Clock", "Calendar", "Notebook", "Pencil", "Ballpoint Pen", "Highlighter", "Eraser", "Ruler", "Scissors", "Stapler", "Tape", "Glue", "Envelope", "Stamp", "Passport", "Driver's License", "Boarding Pass", "Receipt", "Credit Card", "Keychain", "Padlock", "Hammer", "Screwdriver", "Wrench", "Pliers", "Saw", "Drill", "Tape Measure", "Ladder", "Wheelbarrow", "Lawnmower", "Garden Hose", "Flowerpot", "Broom", "Mop", "Bucket", "Dustpan", "Hospital", "Clinic", "Pharmacy", "School", "University", "Library", "Museum", "Art Gallery", "Cinema", "Theater", "Stadium", "Gym", "Swimming Pool", "Shopping Mall", "Supermarket", "Bakery", "Butcher", "Restaurant", "Cafe", "Hotel", "Resort", "Airport", "Train Station", "Bus Stop", "Harbor", "Lighthouse", "Gas Station", "Car Wash", "Mechanic Shop", "Bank", "Post Office", "Police Station", "Fire Station", "Courthouse", "City Hall", "Embassy", "Church", "Mosque", "Temple", "Zoo", "Aquarium", "Theme Park", "Water Park", "Playground", "Campsite", "Farm", "Barn", "Greenhouse", "Vineyard", "Factory", "Warehouse", "Skyscraper", "Bridge", "Tunnel", "Highway", "Roundabout", "Crosswalk", "Parking Garage", "Balcony", "Basement", "Attic", "Kitchen", "Living Room", "Bedroom", "Bathroom", "Garage", "Backyard", "Patio", "Doctor", "Nurse", "Surgeon", "Dentist", "Pharmacist", "Paramedic", "Veterinarian", "Teacher", "Principal", "Professor", "Librarian", "Scientist", "Astronaut", "Engineer", "Architect", "Programmer", "Web Developer", "Graphic Designer", "Photographer", "Journalist", "News Anchor", "Actor", "Director", "Singer", "Dancer", "DJ", "Chef", "Baker", "Waiter", "Barista", "Bartender", "Farmer", "Gardener", "Fisherman", "Carpenter", "Plumber", "Electrician", "Mechanic", "Builder", "Painter", "Pilot", "Flight Attendant", "Captain", "Bus Driver", "Truck Driver", "Taxi Driver", "Train Conductor", "Police Officer", "Detective", "Firefighter", "Soldier", "Lifeguard", "Security Guard", "Lawyer", "Judge", "Accountant", "Banker", "Real Estate Agent", "Barber", "Hairdresser", "Tailor", "Coach", "Referee", "Bicycle", "Tricycle", "Motorcycle", "Scooter", "Skateboard", "Sedan", "SUV", "Pickup Truck", "Van", "Sports Car", "Race Car", "Convertible", "Limousine", "Taxi", "Police Car", "Ambulance", "Fire Truck", "Garbage Truck", "School Bus", "Double-Decker Bus", "Tram", "Subway", "High-Speed Train", "Freight Train", "Airplane", "Private Jet", "Helicopter", "Hot Air Balloon", "Glider", "Space Shuttle", "Rocket", "Sailboat", "Speedboat", "Yacht", "Cruise Ship", "Ferry", "Canoe", "Kayak", "Jet Ski", "Submarine", "Tractor", "Bulldozer", "Excavator", "Crane", "Forklift", "Golf Cart", "Birthday Party", "Wedding", "Anniversary", "Graduation", "Baby Shower", "Housewarming", "Christmas", "New Year's Eve", "Easter", "Valentine's Day", "Halloween", "Thanksgiving", "Black Friday", "Weekend", "Summer Holiday", "Winter Break", "Road Trip", "Camping Trip", "Picnic", "Barbecue", "Family Dinner", "Sleepover", "Movie Night", "Game Night", "Traffic Jam", "Rush Hour", "Power Outage", "Alarm Clock", "Morning Routine", "Homework", "Final Exam", "Report Card", "Job Interview", "Promotion", "Retirement", "Daydreaming", "Nightmare", "Deja Vu", "Surprise Party", "Secret", "Promise", "Gossip", "Compliment", "Apology", "Handshake", "High Five", "Fist Bump", "Hug", "Laughter", "Sneeze", "Yawn", "Hiccup", "Sunburn", "Brain Freeze", "Jet Lag", "Homesickness", "Nostalgia", "Luck", "Superstition", "Gravity", "Magnet", "Shadow", "Echo", "Reflection", "Horizon", "Compass", "Telescope", "Microscope", "Treasure Map", "Time Machine", "Invisible Cloak", "Magic Wand", "Crystal Ball", "Fairy Tale", "Superpower", "Robot", "Artificial Intelligence", "Satellite", "Solar Panel", "Wind Turbine", "Recycling", "Climate Change", "Pocket Money", "Piggy Bank", "Tooth Fairy", "Santa Claus", "Easter Bunny", "Snowman", "Sandcastle", "Hammock", "Bonfire", "Marshmallows", "S'mores", "Hot Tub", "Sauna", "Spa Day", "Massage", "Manicure", "Pedicure", "Tattoo", "Piercing", "Freckles", "Dimples", "Mustache", "Beard", "Ponytail", "Braids", "Dreadlocks", "Afro", "Suit and Tie", "Tuxedo", "Wedding Dress", "Lab Coat", "Hard Hat", "Safety Vest", "Life Jacket", "Seatbelt", "Airbag", "Steering Wheel", "Rearview Mirror", "Windshield Wiper", "Headlights", "Horn", "Flat Tire", "Spare Wheel", "Petrol Pump", "Toll Gate", "Speed Bump", "Traffic Light", "Zebra Crossing", "Billboards", "Escalator", "Elevator", "Revolving Door", "Automatic Door", "Doorbell", "Welcome Mat", "Mailbox", "Fence", "Swimming Goggles", "Snorkel", "Flippers", "Surfboard", "Boogie Board", "Beach Ball", "Frisbee", "Kite", "Yo-Yo", "Spinning Top", "Rubik's Cube", "Playing Cards", "Dice", "Trophy", "Gold Medal", "Silver Medal", "Bronze Medal", "Whistle", "Stopwatch", "Scoreboard", "Stadium Lights", "Cheerleader", "Mascot", "Autograph", "Paparazzi", "Red Carpet", "Oscar Award", "Grammy Award", "Stage", "Spotlight", "Curtain Call", "Encore", "Standing Ovation", "Magic Trick", "Juggler", "Clown", "Acrobat", "Roller Coaster", "Ferris Wheel", "Bumper Cars", "Haunted House", "Cotton Candy", "Caramel Apple", "Bungee Jumping", "Skydiving", "Zip Line", "Rock Climbing", "Hiking Boots", "Sleeping Bag", "Thermos", "Cooler Box", "Ice Pack", "Picnic Basket", "Tablecloth", "Napkin", "Fork", "Knife", "Spoon", "Chopsticks", "Teapot", "Mug", "Wine Glass", "Straw", "Ice Cube", "Apron", "Oven Mitt", "Rolling Pin", "Frying Pan", "Saucepan", "Cutting Board", "Grater", "Whisk", "Spatula", "Ladle", "Can Opener", "Corkscrew", "Trash Can", "Recycling Bin", "Paper Towel", "Tissue Box", "Laundry Basket", "Clothespin", "Victoria & Alfred Waterfront", "Boulders Beach", "Chapman's Peak", "Hermanus", "Knysna", "Plettenberg Bay", "Mossel Bay", "Oudtshoorn", "Stellenbosch", "Franschhoek", "Paarl", "Polokwane", "Nelspruit", "Mbombela", "Kimberley Big Hole", "Pilanesberg", "Hartbeespoort Dam", "Magaliesberg", "Sani Pass", "Tsitsikamma", "Addo Elephant Park", "Namaqualand", "Kalahari", "Okavango Delta", "Chobe", "Etosha", "Serengeti Migration", "Mount Kenya", "Atlas Mountains", "Congo River", "Zambezi River", "Limpopo River", "Orange River", "Kwaito", "Gqom", "Maskandi", "Marabi", "Isicathamiya", "Ladysmith Black Mambazo", "Johnny Clegg", "Lucky Dube", "Brenda Fassie", "Yvonne Chaka Chaka", "Zakes Bantwini", "Makhadzi", "Kabza De Small", "Lucas Radebe", "Benni McCarthy", "Doctor Khumalo", "Bryan Habana", "Tendai Mtawarira", "Cheslin Kolbe", "Eben Etzebeth", "AB de Villiers", "Jacques Kallis", "Hashim Amla", "Dale Steyn", "Kagiso Rabada", "Temba Bavuma", "Chad le Clos", "Wayde van Niekerk", "Caster Semenya", "Natalie du Toit", "Penny Heyns", "Amagwinya", "Mieliepap", "Morogo", "Sorghum", "Rooibos", "Kalahari Truffle", "Milk Tart", "Melktert", "Hertzoggie", "Pampoenkoekies", "Sosatie", "Potjiekos", "Skilpadjies", "Walkie Talkies", "Kota", "Gatsby Sandwich", "Spatchcock Chicken", "Peri-Peri", "Mrs Ball's Chutney", "Bovril", "Marmite", "Ouma Rusks", "Jungle Oats", "Koo Baked Beans", "Black Label", "Castle Lager", "Savanna Dry", "Springbokkie", "Checkers Sixty60", "Woolworths", "Pick n Pay", "Shoprite", "Takealot", "FNB", "Capitec", "Vodacom", "MTN", "Telkom", "Eskom", "SABC", "Supersport", "DStv", "Multichoice", "Mzansi Magic", "Generations", "Skeem Saam", "Scandal", "Uzalo", "Isibaya", "7de Laan", "Rhythm City", "Nando's", "Steers", "Wimpy", "Spur", "Ocean Basket", "Debonairs Pizza", "Chicken Licken", "KFC", "McDonald's", "Galito's", "Rocomamas", "Mugg & Bean", "Vida e Caffe", "Seattle Coffee", "Krispy Kreme", "Burger King", "Tornado Siren", "Fire Extinguisher", "First Aid Kit", "Smoke Detector", "Burglar Alarm", "CCTV Camera", "Padlock Key", "Combination Lock", "Safe Box", "Briefcase", "Laptop Bag", "Gym Bag", "Duffel Bag", "Sleeping Mask", "Earplugs", "Neck Pillow", "Luggage Tag", "Boarding Gate", "Baggage Claim", "Customs", "Duty Free", "Currency Exchange", "Travel Insurance", "Hotel Keycard", "Room Service", "Mini Bar", "Buffet Breakfast", "Swimming Pool Float", "Beach Towel", "Sun Hat", "Aloe Vera", "Mosquito Repellent", "Camp Stove", "Pocket Knife", "Compass Needle", "Binoculars", "Trail Map", "Hiking Pole", "Water Bottle", "Energy Bar", "Trail Mix", "First Place", "Photo Finish", "Overtime", "Sudden Death", "Penalty Shootout", "Extra Time", "Half Time", "Injury Time", "Red Card", "Yellow Card", "Offside Trap", "Free Kick", "Throw-In", "Goal Kick", "Header", "Bicycle Kick", "Nutmeg", "Hat Trick", "Clean Sheet", "Own Goal", "Three-Pointer", "Free Throw", "Alley-Oop", "Rebound", "Double Dribble", "Slam Dunk Contest", "Fast Break", "Full Court Press", "Bowling Strike", "Spare", "Gutter Ball", "Checkmate", "Stalemate", "Castling", "En Passant", "Queen's Gambit", "Grandmaster", "Chess Clock", "Double Jump", "King Me", "Four in a Row", "Blackjack 21", "Royal Flush", "Full House", "Wild Card"];
       }
       _shuffledIndices(len, avoidTail) {
         const avoid = new Set(avoidTail);
@@ -2650,298 +2888,24 @@
           this._btn(ctx, cx - 120, by + ch - 62, 240, 46, `Next: ${tNames[1 - this.teamTurn]}`, '#0ea5e9', '#38bdf8', () => { AudioSys.click(); this._nextTurn(); }, 16);
         }
       }
-    }
-
-    /* ==================== 7C. GAME 11: EMOJI GUESS & CHARADES ==================== */
-    class EmojiCharadesGame {
-      constructor(ctx, cb, opts) {
-        this.ctx = ctx; this.cb = cb;
-        this.mode = opts.mode || '2v2';
-        this.style = opts.matchFormat || 'emoji';
-        this.totalRounds = Number(opts.gridSize) || 10;
-        this.w = 800; this.h = 600;
-        this.btns = [];
-        this.recentEmoji = [];
-        this.recentChar = [];
-        this._buildBanks();
-        const sEm = Storage.getDeck('emoji');
-        const sCh = Storage.getDeck('charades');
-        this.emojiDeck = (sEm && sEm.length) ? sEm : this._shuffledIndices(this.emojiBank.length, []);
-        this.charadesDeck = (sCh && sCh.length) ? sCh : this._shuffledIndices(this.charadesBank.length, []);
-        this.reset();
+      exportState() {
+        return {
+          opts: { mode: this.mode, gridSize: String(this.targetScore), matchFormat: this.useHandicap ? 'die' : 'nodie' },
+          scores: [...this.scores], teamTurn: this.teamTurn, roundNum: this.roundNum,
+          phase: this.phase === 'rules' ? this.prevPhase : this.phase,
+          timer: this.timer, handicap: this.handicap, cardWords: [...this.cardWords],
+          cardChecked: [...this.cardChecked], cardsCleared: this.cardsCleared,
+          roundRaw: this.roundRaw, roundNet: this.roundNet, recentWords: [...this.recentWords]
+        };
       }
-      _buildBanks() {
-        this.emojiBank = [{"e": "🦁 👑", "a": "The Lion King", "c": "Movie", "d": ["Jungle Book", "Madagascar", "Tarzan"]}, {"e": "🕷️ 🧑", "a": "Spider-Man", "c": "Movie", "d": ["Batman", "Iron Man", "Ant-Man"]}, {"e": "❄️ 👸 ⛄", "a": "Frozen", "c": "Movie", "d": ["Cinderella", "Tangled", "Brave"]}, {"e": "🚢 🧊 💔", "a": "Titanic", "c": "Movie", "d": ["Moana", "Life of Pi", "Jaws"]}, {"e": "⚡ 👓 🪄", "a": "Harry Potter", "c": "Movie", "d": ["Doctor Strange", "The Hobbit", "Narnia"]}, {"e": "🦖 🌴 🚙", "a": "Jurassic Park", "c": "Movie", "d": ["King Kong", "Godzilla", "Jumanji"]}, {"e": "🐠 🔍 🌊", "a": "Finding Nemo", "c": "Movie", "d": ["The Little Mermaid", "Shark Tale", "Aquaman"]}, {"e": "🐼 🥋 🍜", "a": "Kung Fu Panda", "c": "Movie", "d": ["Karate Kid", "Mulan", "Shrek"]}, {"e": "🏎️ 💨 🔥", "a": "Fast & Furious", "c": "Movie", "d": ["Cars", "Transformers", "Rush"]}, {"e": "👻 🔫 🚫", "a": "Ghostbusters", "c": "Movie", "d": ["Men in Black", "Beetlejuice", "Casper"]}, {"e": "🤠 🚀 🧸", "a": "Toy Story", "c": "Movie", "d": ["Monsters Inc", "Up", "Inside Out"]}, {"e": "🎈 🏠 👴", "a": "Up", "c": "Movie", "d": ["Home Alone", "Elf", "Paddington"]}, {"e": "🦈 🏊 😱", "a": "Jaws", "c": "Movie", "d": ["The Meg", "Cast Away", "Deep Blue Sea"]}, {"e": "🦇 🃏 🌃", "a": "The Dark Knight", "c": "Movie", "d": ["Superman", "Venom", "Deadpool"]}, {"e": "🐀 👨‍🍳 🍲", "a": "Ratatouille", "c": "Movie", "d": ["The Bear", "Garfield", "Chef"]}, {"e": "🐆 🖤 👑", "a": "Black Panther", "c": "Movie", "d": ["The Lion King", "Creed", "Aquaman"]}, {"e": "👹 🟢 🐴", "a": "Shrek", "c": "Movie", "d": ["Monsters Inc", "The Grinch", "Hulk"]}, {"e": "🧞 🪔 🕌", "a": "Aladdin", "c": "Movie", "d": ["Sinbad", "Prince of Persia", "Mulan"]}, {"e": "👠 🎃 🕛", "a": "Cinderella", "c": "Movie", "d": ["Snow White", "Sleeping Beauty", "Frozen"]}, {"e": "🍎 👸 😴", "a": "Snow White", "c": "Movie", "d": ["Cinderella", "Maleficent", "Tangled"]}, {"e": "🌹 🦁 🏰", "a": "Beauty and the Beast", "c": "Movie", "d": ["Shrek", "Aladdin", "Enchanted"]}, {"e": "🧜‍♀️ 🦀 🌊", "a": "The Little Mermaid", "c": "Movie", "d": ["Moana", "Aquaman", "Finding Nemo"]}, {"e": "⛵ 🌺 🌊", "a": "Moana", "c": "Movie", "d": ["Lilo & Stitch", "The Little Mermaid", "Cast Away"]}, {"e": "🎸 💀 🌺", "a": "Coco", "c": "Movie", "d": ["Encanto", "Book of Life", "Soul"]}, {"e": "🏠 ✨ 🦋", "a": "Encanto", "c": "Movie", "d": ["Coco", "Brave", "Tangled"]}, {"e": "🟡 🍌 👓", "a": "Minions", "c": "Movie", "d": ["The Simpsons", "SpongeBob", "Toy Story"]}, {"e": "🏠 😱 🎄", "a": "Home Alone", "c": "Movie", "d": ["Elf", "The Grinch", "Die Hard"]}, {"e": "🕶️ 👽 ⚫", "a": "Men in Black", "c": "Movie", "d": ["Ghostbusters", "E.T.", "Avatar"]}, {"e": "🔵 👽 🌿", "a": "Avatar", "c": "Movie", "d": ["Star Wars", "Dune", "Guardians of the Galaxy"]}, {"e": "⚔️ ⭐ 🚀", "a": "Star Wars", "c": "Movie", "d": ["Star Trek", "Avatar", "Guardians"]}, {"e": "💊 🔴 🔵", "a": "The Matrix", "c": "Movie", "d": ["Inception", "Blade Runner", "Tron"]}, {"e": "🥊 🏆 💪", "a": "Rocky", "c": "Movie", "d": ["Creed", "Karate Kid", "Million Dollar Baby"]}, {"e": "🥋 👦 🏆", "a": "The Karate Kid", "c": "Movie", "d": ["Kung Fu Panda", "Rocky", "Cobra Kai"]}, {"e": "🐝 🤖 🚗", "a": "Transformers", "c": "Movie", "d": ["Fast & Furious", "Cars", "Iron Man"]}, {"e": "🏴‍☠️ 🧭 💀", "a": "Pirates of the Caribbean", "c": "Movie", "d": ["Peter Pan", "Treasure Planet", "Hook"]}, {"e": "🧚 ✨ 🐊", "a": "Peter Pan", "c": "Movie", "d": ["Tinker Bell", "Aladdin", "Pinocchio"]}, {"e": "🐘 🎪 👂", "a": "Dumbo", "c": "Movie", "d": ["The Jungle Book", "Bambi", "Zootopia"]}, {"e": "🦌 🌲 ❄️", "a": "Bambi", "c": "Movie", "d": ["Brother Bear", "Frozen", "Ice Age"]}, {"e": "🐶 🍝 🌙", "a": "Lady and the Tramp", "c": "Movie", "d": ["101 Dalmatians", "Bolt", "Scooby-Doo"]}, {"e": "🐾 🚔 🐰", "a": "Zootopia", "c": "Movie", "d": ["Sing", "Madagascar", "Secret Life of Pets"]}, {"e": "🦁 🦓 🦛", "a": "Madagascar", "c": "Movie", "d": ["The Lion King", "Zootopia", "Rio"]}, {"e": "🐿️ 🌰 🧊", "a": "Ice Age", "c": "Movie", "d": ["Frozen", "Happy Feet", "Snow Dogs"]}, {"e": "🐧 💃 ❄️", "a": "Happy Feet", "c": "Movie", "d": ["Ice Age", "Surf's Up", "Madagascar"]}, {"e": "🚗 ⚡ 🏆", "a": "Cars", "c": "Movie", "d": ["Fast & Furious", "Turbo", "Herbie"]}, {"e": "🐌 💨 🏁", "a": "Turbo", "c": "Movie", "d": ["Cars", "A Bug's Life", "Antz"]}, {"e": "🐜 🍃 🐞", "a": "A Bug's Life", "c": "Movie", "d": ["Ant-Man", "Bee Movie", "Turbo"]}, {"e": "🐝 ⚖️ 🍯", "a": "Bee Movie", "c": "Movie", "d": ["A Bug's Life", "Honey", "Winnie the Pooh"]}, {"e": "🐻 🍯 🎈", "a": "Winnie the Pooh", "c": "Movie", "d": ["Paddington", "Brother Bear", "Ted"]}, {"e": "🧸 🥪 🇬🇧", "a": "Paddington", "c": "Movie", "d": ["Winnie the Pooh", "Ted", "Christopher Robin"]}, {"e": "☔ 🎶 💃", "a": "Umbrella", "c": "Song", "d": ["Purple Rain", "Singing in the Rain", "Thunder"]}, {"e": "🎂 🎉 🕯️", "a": "Happy Birthday", "c": "Song", "d": ["Celebration", "Firework", "Party Rock"]}, {"e": "🎆 💥 🎶", "a": "Firework", "c": "Song", "d": ["Dynamite", "Thunder", "Starboy"]}, {"e": "💎 ✨ 🎶", "a": "Diamonds", "c": "Song", "d": ["Gold Digger", "24K Magic", "Bling"]}, {"e": "🌊 👀 🎶", "a": "Ocean Eyes", "c": "Song", "d": ["Waterfalls", "Cake by the Ocean", "River"]}, {"e": "🌻 🕷️ 🎶", "a": "Sunflower", "c": "Song", "d": ["Butterflies", "Daisies", "Roses"]}, {"e": "💔 🏨 🌴", "a": "Hotel California", "c": "Song", "d": ["Heartbreak Hotel", "California Love", "Home"]}, {"e": "🕺 🪩 🌙", "a": "Dancing in the Moonlight", "c": "Song", "d": ["Moonwalk", "Disco Inferno", "Starlight"]}, {"e": "👑 🐝 🍋", "a": "Lemonade", "c": "Music", "d": ["Watermelon Sugar", "Peaches", "Strawberry Fields"]}, {"e": "🍉 🍬 🎶", "a": "Watermelon Sugar", "c": "Song", "d": ["Peaches", "Candy Shop", "Lollipop"]}, {"e": "🍑 🎶 🇺🇸", "a": "Peaches", "c": "Song", "d": ["Watermelon Sugar", "Strawberry", "Cherry"]}, {"e": "⚡ 🌩️ 🎶", "a": "Thunder", "c": "Song", "d": ["Lightning", "Rain On Me", "Storm"]}, {"e": "💧 🇿🇦 🎶", "a": "Water (Tyla)", "c": "Song", "d": ["Amapiano", "Jerusalema", "Sister Bettina"]}, {"e": "🌍 🏆 ⚽", "a": "World Cup", "c": "Sports", "d": ["Olympics", "Champions League", "Super Bowl"]}, {"e": "🏅 🔥 🌍", "a": "Olympics", "c": "Sports", "d": ["World Cup", "Commonwealth Games", "Marathon"]}, {"e": "🏀 👑 🇺🇸", "a": "LeBron James", "c": "Sports", "d": ["Michael Jordan", "Steph Curry", "Kobe Bryant"]}, {"e": "⚽ 🐐 🇦🇷", "a": "Lionel Messi", "c": "Sports", "d": ["Cristiano Ronaldo", "Neymar", "Maradona"]}, {"e": "⚽ 7️⃣ 🇵🇹", "a": "Cristiano Ronaldo", "c": "Sports", "d": ["Lionel Messi", "Mbappe", "Beckham"]}, {"e": "🏃 ⚡ 🇯🇲", "a": "Usain Bolt", "c": "Sports", "d": ["Carl Lewis", "Wayde van Niekerk", "Mo Farah"]}, {"e": "🎾 👑 🇺🇸", "a": "Serena Williams", "c": "Sports", "d": ["Venus Williams", "Coco Gauff", "Sharapova"]}, {"e": "🏎️ 🏆 🇳🇱", "a": "Max Verstappen", "c": "Sports", "d": ["Lewis Hamilton", "Charles Leclerc", "Lando Norris"]}, {"e": "🥊 🐝 🦋", "a": "Muhammad Ali", "c": "Sports", "d": ["Mike Tyson", "Floyd Mayweather", "Manny Pacquiao"]}, {"e": "🏉 💚 🇿🇦", "a": "Springboks", "c": "Sports", "d": ["All Blacks", "Wallabies", "Bafana Bafana"]}, {"e": "🍕 🧀 🇮🇹", "a": "Pizza", "c": "Food", "d": ["Pasta", "Lasagna", "Burger"]}, {"e": "🍔 🍟 🥤", "a": "Fast Food Combo", "c": "Food", "d": ["Breakfast", "Steak Dinner", "Picnic"]}, {"e": "☕ 🥐 🌅", "a": "Breakfast", "c": "Food", "d": ["Lunch", "Afternoon Tea", "Dessert"]}, {"e": "🔥 🥩 🇿🇦", "a": "South African Braai", "c": "Food", "d": ["Hot Dog", "Sushi Night", "Bakery"]}, {"e": "🌮 🌶️ 🇲🇽", "a": "Tacos", "c": "Food", "d": ["Burrito", "Nachos", "Pizza"]}, {"e": "🍣 🥢 🇯🇵", "a": "Sushi", "c": "Food", "d": ["Ramen", "Dumplings", "Fried Rice"]}, {"e": "🍝 🍅 🇮🇹", "a": "Spaghetti", "c": "Food", "d": ["Lasagna", "Pizza", "Mac and Cheese"]}, {"e": "🥞 🍁 🧈", "a": "Pancakes", "c": "Food", "d": ["Waffles", "French Toast", "Crepes"]}, {"e": "🍦 🍫 🍓", "a": "Ice Cream Sundae", "c": "Food", "d": ["Milkshake", "Cheesecake", "Cupcake"]}, {"e": "🍿 🎬 🥤", "a": "Movie Night Snacks", "c": "Food", "d": ["Birthday Cake", "Picnic", "Breakfast"]}, {"e": "🍩 ☕ 👮", "a": "Donuts & Coffee", "c": "Food", "d": ["Bagels", "Muffins", "Croissants"]}, {"e": "🌭 ⚾ 🏟️", "a": "Stadium Hot Dog", "c": "Food", "d": ["Burger", "Nachos", "Pretzel"]}, {"e": "🍉 ☀️ 🏖️", "a": "Summer Watermelon", "c": "Food", "d": ["Pineapple", "Coconut", "Mango"]}, {"e": "🍌 🐒 🌴", "a": "Monkey", "c": "Animal", "d": ["Gorilla", "Sloth", "Koala"]}, {"e": "🐝 🍯 🌻", "a": "Honeybee", "c": "Animal", "d": ["Butterfly", "Ant", "Ladybug"]}, {"e": "🐘 💧 🌍", "a": "Elephant", "c": "Animal", "d": ["Hippo", "Rhino", "Giraffe"]}, {"e": "🐧 ❄️ 🐟", "a": "Penguin", "c": "Animal", "d": ["Polar Bear", "Seal", "Walrus"]}, {"e": "🦒 🌳 🦒", "a": "Giraffe", "c": "Animal", "d": ["Zebra", "Camel", "Ostrich"]}, {"e": "🦓 ⚫ ⚪", "a": "Zebra", "c": "Animal", "d": ["Panda", "Penguin", "Skunk"]}, {"e": "🦘 🥊 🇦🇺", "a": "Kangaroo", "c": "Animal", "d": ["Koala", "Wallaby", "Ostrich"]}, {"e": "🐼 🎋 🇨🇳", "a": "Giant Panda", "c": "Animal", "d": ["Polar Bear", "Koala", "Grizzly Bear"]}, {"e": "🦉 🌙 🌲", "a": "Owl", "c": "Animal", "d": ["Bat", "Eagle", "Hawk"]}, {"e": "🦅 🏔️ 🇺🇸", "a": "Bald Eagle", "c": "Animal", "d": ["Hawk", "Falcon", "Owl"]}, {"e": "🐬 🌊 🤸", "a": "Dolphin", "c": "Animal", "d": ["Whale", "Shark", "Seal"]}, {"e": "🐙 8️⃣ 🌊", "a": "Octopus", "c": "Animal", "d": ["Squid", "Jellyfish", "Crab"]}, {"e": "🦋 🐛 🌸", "a": "Butterfly", "c": "Animal", "d": ["Dragonfly", "Moth", "Honeybee"]}, {"e": "🐢 🐇 🏁", "a": "The Tortoise and the Hare", "c": "Story", "d": ["The Lion King", "Bambi", "Cinderella"]}, {"e": "✈️ 🧳 🏖️", "a": "Beach Vacation", "c": "Activity", "d": ["Camping Trip", "Road Trip", "Business Flight"]}, {"e": "⛺ 🔥 🌲", "a": "Camping", "c": "Activity", "d": ["Hiking", "Fishing", "Gardening"]}, {"e": "🎓 📚 🎉", "a": "Graduation", "c": "Event", "d": ["First Day of School", "Wedding", "Job Interview"]}, {"e": "💍 👰 🤵", "a": "Wedding", "c": "Event", "d": ["Birthday Party", "Anniversary", "Prom"]}, {"e": "🎄 🎅 🎁", "a": "Christmas", "c": "Event", "d": ["New Year's Eve", "Easter", "Birthday"]}, {"e": "🎃 👻 🍬", "a": "Halloween", "c": "Event", "d": ["Christmas", "Carnival", "New Year"]}, {"e": "🎆 🕛 🥂", "a": "New Year's Eve", "c": "Event", "d": ["Birthday", "Graduation", "Wedding"]}, {"e": "🐣 🐰 🍫", "a": "Easter", "c": "Event", "d": ["Christmas", "Halloween", "Valentine's Day"]}, {"e": "💘 🌹 🍫", "a": "Valentine's Day", "c": "Event", "d": ["Wedding", "Anniversary", "Mother's Day"]}, {"e": "😴 ⏰ 🛏️", "a": "Waking Up Late", "c": "Everyday", "d": ["Taking a Nap", "Midnight Snack", "Night Shift"]}, {"e": "🌧️ ⚡ 🏠", "a": "Thunderstorm", "c": "Weather", "d": ["Heatwave", "Snowstorm", "Tornado"]}, {"e": "🦷 🪥 💧", "a": "Brushing Teeth", "c": "Everyday", "d": ["Washing Hands", "Taking a Shower", "Combing Hair"]}, {"e": "🎤 🌟 🎶", "a": "Karaoke Night", "c": "Activity", "d": ["Movie Night", "Quiz Show", "Comedy Club"]}, {"e": "🚗 🚦 🛑", "a": "Traffic Jam", "c": "Everyday", "d": ["Car Wash", "Drive-Thru", "Formula 1"]}, {"e": "🌙 🐺 🌲", "a": "Werewolf", "c": "Creature", "d": ["Vampire", "Dragon", "Bigfoot"]}, {"e": "🧛 🩸 🏰", "a": "Dracula", "c": "Creature", "d": ["Frankenstein", "Zombie", "Mummy"]}, {"e": "🏴‍☠️ 🦜 💰", "a": "Pirate", "c": "Character", "d": ["Ninja", "Cowboy", "Knight"]}, {"e": "🚀 👨‍🚀 🌕", "a": "Moon Landing", "c": "History", "d": ["Mars Rover", "Solar Eclipse", "Comet"]}, {"e": "📱 🔋 ❗", "a": "Low Battery", "c": "Everyday", "d": ["No Wi-Fi", "Missed Call", "Screen Crack"]}, {"e": "📶 ❌ 😭", "a": "No Wi-Fi", "c": "Everyday", "d": ["Low Battery", "Load Shedding", "Airplane Mode"]}, {"e": "🔌 💡 ❌", "a": "Load Shedding", "c": "Everyday", "d": ["Broken Bulb", "Campfire", "Nightfall"]}, {"e": "🧼 👐 💧", "a": "Washing Hands", "c": "Everyday", "d": ["Brushing Teeth", "Washing Dishes", "Swimming"]}, {"e": "🍳 🥓 🍞", "a": "Frying Breakfast", "c": "Cooking", "d": ["Baking a Cake", "Making Soup", "Braai"]}, {"e": "🎣 🚤 🐟", "a": "Fishing", "c": "Activity", "d": ["Surfing", "Sailing", "Diving"]}, {"e": "📷 😁 ✨", "a": "Taking a Selfie", "c": "Activity", "d": ["Video Call", "Recording a Video", "Mirror Check"]}, {"e": "🛒 🧾 💰", "a": "Grocery Shopping", "c": "Activity", "d": ["Online Shopping", "Window Shopping", "Cooking"]}, {"e": "🏋️ 💪 💦", "a": "Gym Workout", "c": "Activity", "d": ["Running a Marathon", "Yoga", "Boxing"]}, {"e": "🧘 🕯️ 🌿", "a": "Yoga & Meditation", "c": "Activity", "d": ["Sleeping", "Gym Workout", "Spa Day"]}, {"e": "🚲 ⛰️ 💨", "a": "Mountain Biking", "c": "Sports", "d": ["Motorcycle Racing", "Hiking", "Skateboarding"]}, {"e": "🛹 🤸 😎", "a": "Skateboarding", "c": "Sports", "d": ["Surfing", "Snowboarding", "Rollerblading"]}, {"e": "🏄 🌊 ☀️", "a": "Surfing", "c": "Sports", "d": ["Swimming", "Water Skiing", "Kayaking"]}, {"e": "🎳 🔟 🏆", "a": "Bowling", "c": "Sports", "d": ["Golf", "Billiards", "Darts"]}, {"e": "🎯 🍺 pub", "a": "Darts", "c": "Sports", "d": ["Archery", "Bowling", "Golf"]}, {"e": "♟️ 👑 🧠", "a": "Chess", "c": "Game", "d": ["Checkers", "Ludo", "Sudoku"]}, {"e": "🎲 🪜 🐍", "a": "Snakes & Ladders", "c": "Game", "d": ["Ludo", "Monopoly", "Chess"]}, {"e": "🚒 🔥 👨‍🚒", "a": "Firefighter", "c": "Job", "d": ["Police Officer", "Paramedic", "Builder"]}, {"e": "👮 🚓 🚨", "a": "Police Officer", "c": "Job", "d": ["Firefighter", "Security Guard", "Detective"]}, {"e": "🩺 🏥 💊", "a": "Doctor", "c": "Job", "d": ["Pharmacist", "Scientist", "Dentist"]}, {"e": "👩‍🏫 🍎 📝", "a": "Teacher", "c": "Job", "d": ["Librarian", "Principal", "Student"]}, {"e": "👨‍🍳 🔪 🍲", "a": "Chef", "c": "Job", "d": ["Baker", "Waiter", "Butcher"]}, {"e": "✈️ 👨‍✈️ ☁️", "a": "Pilot", "c": "Job", "d": ["Astronaut", "Bus Driver", "Captain"]}, {"e": "💈 ✂️ 👨", "a": "Barber", "c": "Job", "d": ["Tailor", "Chef", "Painter"]}, {"e": "🔧 🚗 🛠️", "a": "Car Mechanic", "c": "Job", "d": ["Plumber", "Electrician", "Carpenter"]}, {"e": "🌾 🚜 🐄", "a": "Farmer", "c": "Job", "d": ["Gardener", "Veterinarian", "Chef"]}, {"e": "📸 🌄 🎥", "a": "Photographer", "c": "Job", "d": ["Painter", "Journalist", "Director"]}, {"e": "🕵️ 🔍 🧩", "a": "Detective", "c": "Job", "d": ["Scientist", "Police Officer", "Lawyer"]}, {"e": "⚖️ 🔨 👩‍⚖️", "a": "Judge", "c": "Job", "d": ["Lawyer", "Police Officer", "Teacher"]}, {"e": "🌞 🏖️ 🕶️", "a": "Summer Day", "c": "Weather", "d": ["Winter Day", "Rainy Day", "Autumn"]}, {"e": "⛄ 🧣 ❄️", "a": "Snowman", "c": "Weather", "d": ["Ice Cream", "Penguin", "Christmas Tree"]}, {"e": "🌈 ☔ ☀️", "a": "Rainbow", "c": "Weather", "d": ["Thunderstorm", "Sunset", "Tornado"]}, {"e": "🌋 🔥 💨", "a": "Volcano Eruption", "c": "Nature", "d": ["Earthquake", "Campfire", "Thunderstorm"]}, {"e": "🏜️ 🐪 ☀️", "a": "Desert", "c": "Nature", "d": ["Beach", "Forest", "Savanna"]}, {"e": "🌲 🐻 🏔️", "a": "Forest", "c": "Nature", "d": ["Desert", "Jungle", "Ocean"]}, {"e": "🌍 🛰️ 📡", "a": "Satellite", "c": "Space", "d": ["Telescope", "Rocket", "Airplane"]}, {"e": "🔭 🌟 🌙", "a": "Stargazing", "c": "Activity", "d": ["Camping", "Moon Landing", "Photography"]}, {"e": "🗼 🥐 🇫🇷", "a": "Paris", "c": "City", "d": ["London", "Rome", "New York"]}, {"e": "🗽 🍎 🚕", "a": "New York", "c": "City", "d": ["Chicago", "London", "Los Angeles"]}, {"e": "🎡 🍵 🇬🇧", "a": "London", "c": "City", "d": ["Paris", "Dublin", "Amsterdam"]}, {"e": "🕌 🐪 🇪🇬", "a": "Egypt", "c": "Country", "d": ["Morocco", "Dubai", "Jordan"]}, {"e": "🍣 🗻 🇯🇵", "a": "Japan", "c": "Country", "d": ["China", "South Korea", "Thailand"]}, {"e": "🍕 🏛️ 🇮🇹", "a": "Italy", "c": "Country", "d": ["Spain", "Greece", "France"]}, {"e": "🦓 🏔️ 🇿🇦", "a": "South Africa", "c": "Country", "d": ["Kenya", "Namibia", "Botswana"]}, {"e": "🏖️ ⚽ 🇧🇷", "a": "Brazil", "c": "Country", "d": ["Argentina", "Portugal", "Spain"]}, {"e": "🍁 🏒 🇨🇦", "a": "Canada", "c": "Country", "d": ["USA", "Russia", "Norway"]}, {"e": "🐨 🦘 🇦🇺", "a": "Australia", "c": "Country", "d": ["New Zealand", "South Africa", "India"]}, {"e": "💃 🐂 🇪🇸", "a": "Spain", "c": "Country", "d": ["Italy", "Mexico", "Portugal"]}, {"e": "🎭 🎶 🎬", "a": "Broadway Musical", "c": "Entertainment", "d": ["Cinema", "Circus", "Karaoke"]}, {"e": "🎪 🤡 🦁", "a": "Circus", "c": "Entertainment", "d": ["Zoo", "Theme Park", "Concert"]}, {"e": "🎢 🎡 🎟️", "a": "Theme Park", "c": "Entertainment", "d": ["Water Park", "Circus", "Arcade"]}, {"e": "🕹️ 👾 🏆", "a": "Video Arcade", "c": "Entertainment", "d": ["Cinema", "Bowling", "Casino"]}, {"e": "📖 ☕ 🛋️", "a": "Reading a Book", "c": "Activity", "d": ["Watching TV", "Studying", "Sleeping"]}, {"e": "🧹 🧽 🏠", "a": "House Cleaning", "c": "Everyday", "d": ["Moving House", "Cooking", "Gardening"]}, {"e": "📦 🚚 🏠", "a": "Moving House", "c": "Everyday", "d": ["Online Delivery", "Road Trip", "Shopping"]}, {"e": "🐕 🦴 🐾", "a": "Walking the Dog", "c": "Everyday", "d": ["Vet Visit", "Dog Show", "Feeding Pets"]}, {"e": "🐱 🧶 🥛", "a": "Playful Cat", "c": "Animal", "d": ["Dog", "Mouse", "Rabbit"]}, {"e": "🎂 🎈 🎁", "a": "Birthday Party", "c": "Event", "d": ["Wedding", "Christmas", "Graduation"]}, {"e": "⏰ 🏃 🚌", "a": "Missing the Bus", "c": "Everyday", "d": ["Catching a Flight", "Marathon", "Traffic Jam"]}, {"e": "🤒 🌡️ 🛏️", "a": "Having a Fever", "c": "Everyday", "d": ["Taking a Nap", "Winter Cold", "Allergies"]}, {"e": "🥳 🍾 🎊", "a": "Celebration", "c": "Event", "d": ["Sleepover", "Meeting", "Homework"]}, {"e": "🤫 📚 🏛️", "a": "Library", "c": "Place", "d": ["School", "Bookstore", "Museum"]}, {"e": "🍕 🛵 📦", "a": "Pizza Delivery", "c": "Everyday", "d": ["Grocery Shopping", "Drive-Thru", "Restaurant"]}, {"e": "🚗 🧽 💦", "a": "Car Wash", "c": "Everyday", "d": ["Mechanic", "Traffic Jam", "Rainstorm"]}, {"e": "🕶️ 🌟 🎬", "a": "Movie Star", "c": "Person", "d": ["Singer", "Athlete", "Detective"]}, {"e": "👑 🏰 ⚔️", "a": "King & Castle", "c": "Story", "d": ["Pirate", "Wizard", "Superhero"]}, {"e": "🧙‍♂️ 🔮 🐉", "a": "Wizard & Dragon", "c": "Fantasy", "d": ["Pirate", "Vampire", "Astronaut"]}, {"e": "🦸‍♂️ 🌆 💥", "a": "Superhero", "c": "Character", "d": ["Villain", "Police Officer", "Firefighter"]}, {"e": "🤖 ⚙️ 💡", "a": "Robot", "c": "Sci-Fi", "d": ["Alien", "Astronaut", "Computer"]}, {"e": "👽 🛸 🐄", "a": "Alien Abduction", "c": "Sci-Fi", "d": ["Rocket Launch", "Moon Landing", "Meteor"]}, {"e": "🛌 💭 🦄", "a": "Daydreaming", "c": "Concept", "d": ["Nightmare", "Sleeping", "Reading"]}, {"e": "🌧️ ☂️ 🥾", "a": "Rainy Day", "c": "Weather", "d": ["Snow Day", "Sunny Beach", "Windy Day"]}, {"e": "🌬️ 🍂 🧥", "a": "Autumn Wind", "c": "Weather", "d": ["Spring", "Summer", "Winter"]}, {"e": "🌷 🐝 ☀️", "a": "Springtime", "c": "Weather", "d": ["Autumn", "Winter", "Rainstorm"]}, {"e": "☕ 📖 🌧️", "a": "Cozy Rainy Morning", "c": "Mood", "d": ["Beach Party", "Gym Day", "Road Trip"]}, {"e": "🧠 💡 ✨", "a": "Bright Idea", "c": "Concept", "d": ["Confusion", "Memory Loss", "Sleeping"]}, {"e": "🗝️ 🚪 ❓", "a": "Escape Room", "c": "Activity", "d": ["Haunted House", "Hotel", "Museum"]}, {"e": "🗺️ 🧭 💎", "a": "Treasure Hunt", "c": "Activity", "d": ["Camping", "Hiking", "Fishing"]}, {"e": "🎧 🏃 💦", "a": "Morning Jog", "c": "Activity", "d": ["Swimming", "Cycling", "Dancing"]}, {"e": "🎤 🎸 🥁", "a": "Rock Band", "c": "Music", "d": ["Orchestra", "Choir", "DJ Set"]}, {"e": "🎻 🎼 🏛️", "a": "Classical Orchestra", "c": "Music", "d": ["Rock Band", "Jazz Club", "Karaoke"]}, {"e": "📺 🛋️ 🍿", "a": "Couch Potato", "c": "Everyday", "d": ["Chef", "Athlete", "Traveler"]}, {"e": "🚿 🎤 🎶", "a": "Singing in the Shower", "c": "Everyday", "d": ["Karaoke", "Concert", "Swimming"]}, {"e": "🍋 🥤 🧊", "a": "Iced Lemonade", "c": "Food", "d": ["Hot Tea", "Milkshake", "Orange Juice"]}, {"e": "🍓 🍌 🥛", "a": "Fruit Smoothie", "c": "Food", "d": ["Ice Cream", "Fruit Salad", "Pancakes"]}, {"e": "🧀 🍞 🔥", "a": "Grilled Cheese Sandwich", "c": "Food", "d": ["Pizza", "Burger", "Pasta"]}, {"e": "🍗 🍟 🥤", "a": "Fried Chicken Meal", "c": "Food", "d": ["Steak Dinner", "Sushi", "Tacos"]}, {"e": "🧁 🕯️ 😋", "a": "Cupcake", "c": "Food", "d": ["Donut", "Pie", "Cookie"]}, {"e": "🍪 🥛 🌙", "a": "Cookies & Milk", "c": "Food", "d": ["Cereal", "Pancakes", "Cake"]}, {"e": "🍿 🎟️ 🎥", "a": "Going to the Cinema", "c": "Activity", "d": ["Theater Play", "Concert", "Bowling"]}, {"e": "🏊 🥇 ⏱️", "a": "Olympic Swimming", "c": "Sports", "d": ["Surfing", "Diving", "Water Polo"]}, {"e": "⚽ 🥅 🧤", "a": "Penalty Shootout", "c": "Sports", "d": ["Basketball", "Rugby", "Tennis"]}, {"e": "🏏 🏟️ 🇿🇦", "a": "Cricket Match", "c": "Sports", "d": ["Baseball", "Golf", "Rugby"]}, {"e": "⛳ 🏌️ 🚩", "a": "Golf", "c": "Sports", "d": ["Tennis", "Bowling", "Hockey"]}, {"e": "🥊 🔔 🏆", "a": "Boxing Match", "c": "Sports", "d": ["Wrestling", "Karate", "Fencing"]}, {"e": "🚴 🏔️ 🟡", "a": "Tour de France", "c": "Sports", "d": ["Formula 1", "Marathon", "Olympics"]}, {"e": "🏀 🗑️ 🔥", "a": "Slam Dunk", "c": "Sports", "d": ["Home Run", "Touchdown", "Goal"]}, {"e": "🏈 🏆 🏟️", "a": "American Football", "c": "Sports", "d": ["Rugby", "Soccer", "Cricket"]}, {"e": "🎾 🍓 🇬🇧", "a": "Wimbledon", "c": "Sports", "d": ["Olympics", "World Cup", "Golf"]}, {"e": "🧩 ☕ 🏠", "a": "Jigsaw Puzzle", "c": "Game", "d": ["Chess", "Crossword", "Video Game"]}, {"e": "🃏 ♠️ ♦️", "a": "Card Game", "c": "Game", "d": ["Board Game", "Dice Game", "Chess"]}, {"e": "📸 🦁 🚙", "a": "African Safari", "c": "Activity", "d": ["Zoo Visit", "Camping", "Beach Trip"]}, {"e": "🚂 🏔️ 🎟️", "a": "Train Journey", "c": "Travel", "d": ["Flight", "Cruise", "Road Trip"]}, {"e": "🚢 🌅 🥂", "a": "Ocean Cruise", "c": "Travel", "d": ["Fishing Trip", "Flight", "Train Ride"]}, {"e": "🏔️ 🥾 🚩", "a": "Mountain Climbing", "c": "Activity", "d": ["Skiing", "Camping", "Cycling"]}, {"e": "🌱 🚿 🌻", "a": "Gardening", "c": "Activity", "d": ["Farming", "Hiking", "Cooking"]}, {"e": "🎨 🖌️ 🖼️", "a": "Painting a Picture", "c": "Activity", "d": ["Photography", "Writing", "Sculpting"]}, {"e": "✍️ 📖 💡", "a": "Writing a Story", "c": "Activity", "d": ["Reading", "Studying", "Drawing"]}, {"e": "🎂 👵 🕯️", "a": "Grandma's Birthday", "c": "Event", "d": ["Wedding", "Graduation", "Anniversary"]}, {"e": "👶 🍼 🧸", "a": "New Baby", "c": "Event", "d": ["Birthday", "Wedding", "School Day"]}];
-        this.charadesBank = [{"w": "Brushing Your Teeth", "c": "Action"}, {"w": "Washing Your Hair", "c": "Action"}, {"w": "Combing Tangled Hair", "c": "Action"}, {"w": "Shaving Your Beard", "c": "Action"}, {"w": "Putting on Makeup", "c": "Action"}, {"w": "Putting on Tight Jeans", "c": "Action"}, {"w": "Tying Your Shoelaces", "c": "Action"}, {"w": "Zipping Up a Jacket", "c": "Action"}, {"w": "Putting on Contact Lenses", "c": "Action"}, {"w": "Taking a Selfie", "c": "Everyday"}, {"w": "Texting Fast", "c": "Everyday"}, {"w": "Scrolling on a Phone", "c": "Everyday"}, {"w": "Phone Dying at 1%", "c": "Everyday"}, {"w": "Searching for Lost Keys", "c": "Everyday"}, {"w": "Stepping on Lego", "c": "Funny"}, {"w": "Stubbing Your Toe", "c": "Funny"}, {"w": "Sneezing Loudly", "c": "Funny"}, {"w": "Holding in a Sneeze", "c": "Funny"}, {"w": "Hiccuping", "c": "Funny"}, {"w": "Yawning Sleepily", "c": "Everyday"}, {"w": "Waking Up Late", "c": "Everyday"}, {"w": "Hitting the Snooze Button", "c": "Everyday"}, {"w": "Walking in the Dark", "c": "Everyday"}, {"w": "Opening a Stuck Jar", "c": "Everyday"}, {"w": "Threading a Needle", "c": "Everyday"}, {"w": "Blowing Up a Balloon", "c": "Action"}, {"w": "Popping Bubble Wrap", "c": "Everyday"}, {"w": "Swatting a Mosquito", "c": "Funny"}, {"w": "Chasing a Fly", "c": "Funny"}, {"w": "Walking Against Strong Wind", "c": "Action"}, {"w": "Slipping on Ice", "c": "Funny"}, {"w": "Slipping on a Banana Peel", "c": "Funny"}, {"w": "Walking on Hot Sand", "c": "Funny"}, {"w": "Carrying Heavy Groceries", "c": "Everyday"}, {"w": "Pushing a Broken Shopping Cart", "c": "Funny"}, {"w": "Parallel Parking", "c": "Action"}, {"w": "Changing a Flat Tire", "c": "Action"}, {"w": "Pumping Petrol", "c": "Everyday"}, {"w": "Washing a Car", "c": "Everyday"}, {"w": "Driving a Manual Car", "c": "Action"}, {"w": "Stuck in Traffic", "c": "Everyday"}, {"w": "Missing the Bus", "c": "Funny"}, {"w": "Running for an Elevator", "c": "Action"}, {"w": "Climbing a Tall Ladder", "c": "Action"}, {"w": "Walking a Tightrope", "c": "Action"}, {"w": "Jumping Over a Puddle", "c": "Action"}, {"w": "Looking Through Binoculars", "c": "Action"}, {"w": "Taking a Dog for a Walk", "c": "Everyday"}, {"w": "Dog Pulling on the Leash", "c": "Funny"}, {"w": "Giving a Cat a Bath", "c": "Funny"}, {"w": "Milking a Cow", "c": "Action"}, {"w": "Feeding Chickens", "c": "Action"}, {"w": "Riding a Horse", "c": "Action"}, {"w": "Riding a Mechanical Bull", "c": "Funny"}, {"w": "Rowing a Boat", "c": "Action"}, {"w": "Paddling a Kayak", "c": "Action"}, {"w": "Fishing and Catching a Big One", "c": "Activity"}, {"w": "Pitching a Tent", "c": "Activity"}, {"w": "Roasting Marshmallows", "c": "Activity"}, {"w": "Starting a Campfire", "c": "Activity"}, {"w": "Sweeping the Floor", "c": "Everyday"}, {"w": "Mopping the Floor", "c": "Everyday"}, {"w": "Vacuuming", "c": "Everyday"}, {"w": "Ironing a Shirt", "c": "Everyday"}, {"w": "Folding Laundry", "c": "Everyday"}, {"w": "Hanging Washing on the Line", "c": "Everyday"}, {"w": "Making the Bed", "c": "Everyday"}, {"w": "Washing Dishes", "c": "Everyday"}, {"w": "Mowing the Lawn", "c": "Everyday"}, {"w": "Watering Plants", "c": "Everyday"}, {"w": "Digging a Hole", "c": "Action"}, {"w": "Chopping Wood", "c": "Action"}, {"w": "Hammering a Nail", "c": "Action"}, {"w": "Sawing a Plank", "c": "Action"}, {"w": "Painting a Wall", "c": "Action"}, {"w": "Painting a Portrait", "c": "Activity"}, {"w": "Taking a Passport Photo", "c": "Everyday"}, {"w": "Reading a Newspaper", "c": "Everyday"}, {"w": "Writing a Love Letter", "c": "Activity"}, {"w": "Typing on a Keyboard", "c": "Everyday"}, {"w": "Fixing a Broken Chair", "c": "Action"}, {"w": "Flipping a Pancake", "c": "Cooking"}, {"w": "Chopping Onions and Crying", "c": "Funny"}, {"w": "Cracking an Egg", "c": "Cooking"}, {"w": "Stirring a Big Pot", "c": "Cooking"}, {"w": "Kneading Dough", "c": "Cooking"}, {"w": "Rolling Pizza Dough", "c": "Cooking"}, {"w": "Grilling on a Braai", "c": "Cooking"}, {"w": "Tasting Hot Soup", "c": "Cooking"}, {"w": "Burning Your Tongue", "c": "Funny"}, {"w": "Eating a Sour Lemon", "c": "Funny"}, {"w": "Eating Spicy Chili", "c": "Funny"}, {"w": "Eating Spaghetti Messily", "c": "Funny"}, {"w": "Eating Corn on the Cob", "c": "Cooking"}, {"w": "Eating a Giant Burger", "c": "Cooking"}, {"w": "Eating Ice Cream Too Fast (Brain Freeze)", "c": "Funny"}, {"w": "Opening a Champagne Bottle", "c": "Event"}, {"w": "Pouring Tea", "c": "Everyday"}, {"w": "Making a Milkshake", "c": "Cooking"}, {"w": "Washing Vegetables", "c": "Cooking"}, {"w": "Peeling a Banana", "c": "Everyday"}, {"w": "Cracking a Coconut", "c": "Action"}, {"w": "Baking Cookies", "c": "Cooking"}, {"w": "Decorating a Cake", "c": "Cooking"}, {"w": "Blowing Out Birthday Candles", "c": "Event"}, {"w": "Scoring a Penalty Goal", "c": "Sports"}, {"w": "Goalkeeper Diving Save", "c": "Sports"}, {"w": "Doing a Cristiano Ronaldo Siuu", "c": "Sports"}, {"w": "Heading a Soccer Ball", "c": "Sports"}, {"w": "Dribbling a Basketball", "c": "Sports"}, {"w": "Shooting a Free Throw", "c": "Sports"}, {"w": "Slam Dunking", "c": "Sports"}, {"w": "Scoring a Rugby Try", "c": "Sports"}, {"w": "Kicking a Rugby Conversion", "c": "Sports"}, {"w": "Bowling a Cricket Ball", "c": "Sports"}, {"w": "Hitting a Cricket Six", "c": "Sports"}, {"w": "Wicketkeeper Catching", "c": "Sports"}, {"w": "Serving in Tennis", "c": "Sports"}, {"w": "Playing Table Tennis", "c": "Sports"}, {"w": "Swinging a Golf Club", "c": "Sports"}, {"w": "Putting a Golf Ball", "c": "Sports"}, {"w": "Batting a Baseball Home Run", "c": "Sports"}, {"w": "Spiking a Volleyball", "c": "Sports"}, {"w": "Swimming Freestyle", "c": "Sports"}, {"w": "Diving Off a High Board", "c": "Sports"}, {"w": "Surfing a Big Wave", "c": "Sports"}, {"w": "Skateboarding Tricks", "c": "Sports"}, {"w": "Snowboarding", "c": "Sports"}, {"w": "Skiing Downhill", "c": "Sports"}, {"w": "Ice Skating", "c": "Sports"}, {"w": "Rollerblading", "c": "Sports"}, {"w": "Riding a Bicycle Uphill", "c": "Sports"}, {"w": "Boxer in the Ring", "c": "Sports"}, {"w": "Shadowboxing", "c": "Sports"}, {"w": "Karate Chop", "c": "Sports"}, {"w": "Sumo Wrestling", "c": "Sports"}, {"w": "Fencing Duel", "c": "Sports"}, {"w": "Shooting an Arrow (Archery)", "c": "Sports"}, {"w": "Throwing a Javelin", "c": "Sports"}, {"w": "Shot Put", "c": "Sports"}, {"w": "High Jump", "c": "Sports"}, {"w": "Relay Race Baton Pass", "c": "Sports"}, {"w": "Winning a Photo Finish", "c": "Sports"}, {"w": "Weightlifting Heavy Barbell", "c": "Sports"}, {"w": "Doing Push-Ups", "c": "Fitness"}, {"w": "Doing Jumping Jacks", "c": "Fitness"}, {"w": "Doing Yoga Tree Pose", "c": "Fitness"}, {"w": "Skipping Rope", "c": "Fitness"}, {"w": "Hula Hooping", "c": "Fitness"}, {"w": "Bowling a Strike", "c": "Sports"}, {"w": "Playing Billiards / Pool", "c": "Sports"}, {"w": "Throwing Darts", "c": "Sports"}, {"w": "Arm Wrestling", "c": "Sports"}, {"w": "Tug of War", "c": "Sports"}, {"w": "Cheerleading", "c": "Sports"}, {"w": "Referee Giving a Red Card", "c": "Sports"}, {"w": "Elephant", "c": "Animal"}, {"w": "Lion Roaring", "c": "Animal"}, {"w": "Giraffe Eating Leaves", "c": "Animal"}, {"w": "Monkey Eating a Banana", "c": "Animal"}, {"w": "Gorilla Beating Chest", "c": "Animal"}, {"w": "Kangaroo Hopping", "c": "Animal"}, {"w": "Penguin Waddling", "c": "Animal"}, {"w": "Flamingo Standing on One Leg", "c": "Animal"}, {"w": "Peacock Showing Feathers", "c": "Animal"}, {"w": "Ostrich Hiding Head", "c": "Animal"}, {"w": "Eagle Flying", "c": "Animal"}, {"w": "Chicken Pecking", "c": "Animal"}, {"w": "Duck Waddling", "c": "Animal"}, {"w": "Frog Jumping", "c": "Animal"}, {"w": "Snake Slithering", "c": "Animal"}, {"w": "Crocodile Snapping", "c": "Animal"}, {"w": "Chameleon Catching a Fly", "c": "Animal"}, {"w": "Turtle Walking Slowly", "c": "Animal"}, {"w": "Crab Walking Sideways", "c": "Animal"}, {"w": "Octopus Swimming", "c": "Animal"}, {"w": "Shark Fin in Water", "c": "Animal"}, {"w": "Dolphin Jumping", "c": "Animal"}, {"w": "Butterfly Flying", "c": "Animal"}, {"w": "Spider Spinning a Web", "c": "Animal"}, {"w": "Cat Cleaning Paws", "c": "Animal"}, {"w": "Dog Chasing Its Tail", "c": "Animal"}, {"w": "Rabbit Hopping", "c": "Animal"}, {"w": "Squirrel Eating a Nut", "c": "Animal"}, {"w": "Bear Catching Fish", "c": "Animal"}, {"w": "Sloth Moving Slowly", "c": "Animal"}, {"w": "Cheetah Sprinting", "c": "Animal"}, {"w": "Hippo Yawning", "c": "Animal"}, {"w": "Rhino Charging", "c": "Animal"}, {"w": "Owl Turning Head", "c": "Animal"}, {"w": "Woodpecker Pecking", "c": "Animal"}, {"w": "Bee Buzzing", "c": "Animal"}, {"w": "Worm Crawling", "c": "Animal"}, {"w": "Horse Galloping", "c": "Animal"}, {"w": "Cow Chewing Grass", "c": "Animal"}, {"w": "Doctor Checking Heartbeat", "c": "Job"}, {"w": "Dentist Drilling a Tooth", "c": "Job"}, {"w": "Surgeon Operating", "c": "Job"}, {"w": "Nurse Giving an Injection", "c": "Job"}, {"w": "Firefighter Spraying Hose", "c": "Job"}, {"w": "Police Officer Directing Traffic", "c": "Job"}, {"w": "Detective Searching for Clues", "c": "Job"}, {"w": "Judge Banging Gavel", "c": "Job"}, {"w": "Teacher Writing on Chalkboard", "c": "Job"}, {"w": "Chef Tossing Salad", "c": "Job"}, {"w": "Waiter Carrying Full Tray", "c": "Job"}, {"w": "Barista Making Coffee", "c": "Job"}, {"w": "Barber Cutting Hair", "c": "Job"}, {"w": "Hairdresser Blow-Drying", "c": "Job"}, {"w": "Pilot Flying an Airplane", "c": "Job"}, {"w": "Flight Attendant Safety Demo", "c": "Job"}, {"w": "Astronaut Walking on the Moon", "c": "Job"}, {"w": "Bus Driver", "c": "Job"}, {"w": "Taxi Driver Honking", "c": "Job"}, {"w": "Car Mechanic Under a Car", "c": "Job"}, {"w": "Plumber Fixing a Leak", "c": "Job"}, {"w": "Electrician Testing Wires", "c": "Job"}, {"w": "Carpenter Planing Wood", "c": "Job"}, {"w": "Lifeguard Watching Beach", "c": "Job"}, {"w": "Photographer Posing a Model", "c": "Job"}, {"w": "News Anchor Reading Teleprompter", "c": "Job"}, {"w": "Weather Forecaster", "c": "Job"}, {"w": "Magician Pulling Rabbit from Hat", "c": "Job"}, {"w": "Clown Juggling", "c": "Job"}, {"w": "Mime Trapped in a Box", "c": "Job"}, {"w": "Ballet Dancer", "c": "Job"}, {"w": "Opera Singer", "c": "Job"}, {"w": "DJ Mixing Tracks", "c": "Job"}, {"w": "Orchestra Conductor", "c": "Job"}, {"w": "Soldier Marching", "c": "Job"}, {"w": "King Sitting on a Throne", "c": "Job"}, {"w": "Pirate with a Telescope", "c": "Character"}, {"w": "Ninja Sneaking", "c": "Character"}, {"w": "Cowboy Lassoing", "c": "Character"}, {"w": "Playing Air Guitar", "c": "Music"}, {"w": "Playing Drums", "c": "Music"}, {"w": "Playing Piano", "c": "Music"}, {"w": "Playing Violin", "c": "Music"}, {"w": "Playing Saxophone", "c": "Music"}, {"w": "Playing Trumpet", "c": "Music"}, {"w": "Singing into a Hairbrush", "c": "Music"}, {"w": "Dancing Amapiano", "c": "Music"}, {"w": "Moonwalking (Michael Jackson)", "c": "Music"}, {"w": "Robot Dancing", "c": "Funny"}, {"w": "Breakdancing", "c": "Music"}, {"w": "Salsa Dancing", "c": "Music"}, {"w": "Spider-Man Shooting Webs", "c": "Hero"}, {"w": "Batman Driving Batmobile", "c": "Hero"}, {"w": "Superman Flying", "c": "Hero"}, {"w": "Hulk Smashing", "c": "Hero"}, {"w": "Thor Throwing Hammer", "c": "Hero"}, {"w": "Iron Man Blasting Lasers", "c": "Hero"}, {"w": "Captain America Throwing Shield", "c": "Hero"}, {"w": "Black Panther Wakanda Salute", "c": "Hero"}, {"w": "Harry Potter Casting a Spell", "c": "Movie"}, {"w": "Titanic King of the World", "c": "Movie"}, {"w": "Darth Vader Breathing", "c": "Movie"}, {"w": "Matrix Dodging Bullets", "c": "Movie"}, {"w": "Zombie Walking", "c": "Creature"}, {"w": "Vampire Biting Neck", "c": "Creature"}, {"w": "Werewolf Howling at Moon", "c": "Creature"}, {"w": "Ghost Floating", "c": "Creature"}, {"w": "Mummy Walking", "c": "Creature"}, {"w": "Genie Coming Out of a Lamp", "c": "Character"}, {"w": "Pinocchio Nose Growing", "c": "Character"}, {"w": "Cinderella Losing Glass Slipper", "c": "Character"}, {"w": "Winning the Lottery", "c": "Funny"}, {"w": "Seeing a Ghost", "c": "Funny"}, {"w": "Watching a Scary Movie", "c": "Everyday"}, {"w": "Falling Asleep in Class", "c": "Funny"}, {"w": "Cheating on a Test and Getting Caught", "c": "Funny"}, {"w": "Getting Caught in the Rain", "c": "Everyday"}, {"w": "Forgetting Your Wallet at Checkout", "c": "Funny"}, {"w": "Trying to Stay Awake", "c": "Everyday"}, {"w": "Laughing Silently", "c": "Funny"}, {"w": "Crying at a Sad Movie", "c": "Everyday"}, {"w": "Proposing Marriage", "c": "Event"}, {"w": "Catching a Wedding Bouquet", "c": "Event"}, {"w": "Unwrapping a Surprise Gift", "c": "Event"}, {"w": "Riding a Roller Coaster", "c": "Activity"}, {"w": "Jumping Out of an Airplane (Skydiving)", "c": "Activity"}, {"w": "Bungee Jumping", "c": "Activity"}, {"w": "Scuba Diving", "c": "Activity"}, {"w": "Snorkeling", "c": "Activity"}, {"w": "Building a Sandcastle", "c": "Activity"}, {"w": "Sunbathing", "c": "Activity"}, {"w": "Putting on Sunscreen", "c": "Everyday"}, {"w": "Flying a Kite", "c": "Activity"}, {"w": "Playing Video Games", "c": "Activity"}, {"w": "Playing Chess", "c": "Activity"}, {"w": "Solving a Rubik's Cube", "c": "Activity"}, {"w": "Shuffling Cards", "c": "Activity"}, {"w": "Rolling Dice", "c": "Activity"}, {"w": "Bowling", "c": "Activity"}, {"w": "Playing Mini-Golf", "c": "Activity"}, {"w": "Jumping on a Trampoline", "c": "Activity"}, {"w": "Swinging on a Swing", "c": "Activity"}, {"w": "Going Down a Slide", "c": "Activity"}, {"w": "Playing Hide and Seek", "c": "Activity"}, {"w": "Rock Paper Scissors", "c": "Activity"}, {"w": "Thumb Wrestling", "c": "Activity"}, {"w": "Holding a Heavy Baby", "c": "Everyday"}, {"w": "Changing a Diaper", "c": "Funny"}, {"w": "Pushing a Stroller", "c": "Everyday"}, {"w": "Rocking a Baby to Sleep", "c": "Everyday"}, {"w": "Trying to Catch a Falling Plate", "c": "Funny"}, {"w": "Spilling Coffee on Your Shirt", "c": "Funny"}, {"w": "Walking into a Glass Door", "c": "Funny"}, {"w": "Tripping on Stairs", "c": "Funny"}, {"w": "Getting Stuck in Mud", "c": "Funny"}, {"w": "Pulling a Tooth", "c": "Funny"}, {"w": "Checking Your Watch Impatiently", "c": "Everyday"}, {"w": "Waiting for Food at a Restaurant", "c": "Everyday"}, {"w": "Calling a Waiter", "c": "Everyday"}, {"w": "Splitting the Bill", "c": "Everyday"}, {"w": "Counting Money", "c": "Everyday"}, {"w": "Haggling at a Market", "c": "Everyday"}, {"w": "Packing a Heavy Suitcase", "c": "Everyday"}, {"w": "Sitting on a Suitcase to Close It", "c": "Funny"}, {"w": "Going Through Airport Security", "c": "Everyday"}, {"w": "Turbulence on an Airplane", "c": "Funny"}, {"w": "Seasick on a Boat", "c": "Funny"}, {"w": "Getting a Haircut You Hate", "c": "Funny"}, {"w": "Looking in a Funhouse Mirror", "c": "Funny"}, {"w": "Flossing Your Teeth", "c": "Everyday"}, {"w": "Gargling Mouthwash", "c": "Everyday"}, {"w": "Clipping Fingernails", "c": "Everyday"}, {"w": "Washing Your Face", "c": "Everyday"}, {"w": "Taking a Cold Shower", "c": "Funny"}, {"w": "Stepping into a Hot Bath", "c": "Everyday"}, {"w": "Drying Off with a Towel", "c": "Everyday"}, {"w": "Putting on Socks Standing Up", "c": "Everyday"}, {"w": "Buttoning a Shirt", "c": "Everyday"}, {"w": "Tying a Necktie", "c": "Everyday"}, {"w": "Polishing Shoes", "c": "Everyday"}, {"w": "Putting on a Backpack", "c": "Everyday"}, {"w": "Carrying an Umbrella in Wind", "c": "Funny"}, {"w": "Shoveling Snow", "c": "Action"}, {"w": "Making a Snowman", "c": "Activity"}, {"w": "Having a Snowball Fight", "c": "Activity"}, {"w": "Warming Hands by a Fire", "c": "Everyday"}, {"w": "Fanning Yourself in Heat", "c": "Everyday"}, {"w": "Drinking Hot Coffee", "c": "Everyday"}, {"w": "Blowing on Hot Food", "c": "Everyday"}, {"w": "Drinking Through a Straw", "c": "Everyday"}, {"w": "Opening a Tight Bottle", "c": "Everyday"}, {"w": "Shaking a Ketchup Bottle", "c": "Funny"}, {"w": "Squeezing Toothpaste", "c": "Everyday"}, {"w": "Peeling an Orange", "c": "Everyday"}, {"w": "Peeling a Potato", "c": "Cooking"}, {"w": "Grating Cheese", "c": "Cooking"}, {"w": "Whisking Eggs", "c": "Cooking"}, {"w": "Tossing a Pizza", "c": "Cooking"}, {"w": "Flipping a Burger", "c": "Cooking"}, {"w": "Setting the Table", "c": "Everyday"}, {"w": "Lighting a Candle", "c": "Everyday"}, {"w": "Blowing Out a Match", "c": "Everyday"}, {"w": "Plugging in a Charger", "c": "Everyday"}, {"w": "Resetting the Wi-Fi Router", "c": "Everyday"}, {"w": "Load Shedding Lights Going Out", "c": "Funny"}, {"w": "Holding a Flashlight in Your Mouth", "c": "Funny"}, {"w": "Hammering Your Thumb", "c": "Funny"}, {"w": "Climbing Through a Window", "c": "Action"}, {"w": "Sneaking Past Sleeping Parents", "c": "Funny"}, {"w": "TiPtoeing Quietly", "c": "Action"}, {"w": "Running Away from Bees", "c": "Funny"}, {"w": "Chasing Your Hat in the Wind", "c": "Funny"}, {"w": "Holding Nose and Jumping in Pool", "c": "Activity"}, {"w": "Floating on Your Back", "c": "Activity"}, {"w": "Treading Water", "c": "Activity"}, {"w": "Getting a Cramp While Swimming", "c": "Funny"}, {"w": "Pumping Up a Bicycle Tire", "c": "Action"}, {"w": "Checking a Map", "c": "Everyday"}, {"w": "Asking for Directions", "c": "Everyday"}, {"w": "Hailing a Taxi", "c": "Everyday"}, {"w": "Riding in a Crowded Bus", "c": "Everyday"}, {"w": "Standing on a Moving Train", "c": "Everyday"}, {"w": "Reading a Menu", "c": "Everyday"}, {"w": "Ordering at a Drive-Thru", "c": "Everyday"}, {"w": "Eating Popcorn at the Cinema", "c": "Activity"}, {"w": "Shushing Someone in a Library", "c": "Everyday"}, {"w": "Taking Notes in a Lecture", "c": "Everyday"}, {"w": "Raising Your Hand in Class", "c": "Everyday"}, {"w": "Receiving a Trophy", "c": "Event"}, {"w": "Giving an Oscar Speech", "c": "Event"}, {"w": "Signing an Autograph", "c": "Event"}, {"w": "Walking on a Red Carpet", "c": "Event"}, {"w": "Posing for Paparazzi", "c": "Event"}, {"w": "Conducting a Science Experiment", "c": "Activity"}, {"w": "Looking Through a Microscope", "c": "Activity"}, {"w": "Looking Through a Telescope", "c": "Activity"}, {"w": "Catching a Falling Star", "c": "Action"}, {"w": "Walking on a Moonbeam", "c": "Action"}, {"w": "Swimming with Sharks", "c": "Activity"}, {"w": "Feeding a Giraffe", "c": "Activity"}, {"w": "Riding a Camel", "c": "Activity"}, {"w": "Petting a Lion", "c": "Activity"}, {"w": "Chasing a Chicken", "c": "Funny"}, {"w": "Catching a Frog", "c": "Activity"}, {"w": "Building a House of Cards", "c": "Activity"}, {"w": "Dominoes Falling", "c": "Activity"}, {"w": "Spinning a Basketball on Your Finger", "c": "Sports"}, {"w": "Juggling Three Balls", "c": "Activity"}, {"w": "Balancing a Book on Your Head", "c": "Activity"}, {"w": "Walking Blindfolded", "c": "Action"}, {"w": "Doing a Cartwheel", "c": "Sports"}, {"w": "Doing a Handstand", "c": "Sports"}, {"w": "Doing the Splits", "c": "Sports"}, {"w": "Limbo Dancing", "c": "Activity"}, {"w": "Musical Chairs", "c": "Activity"}, {"w": "Pin the Tail on the Donkey", "c": "Activity"}, {"w": "Hitting a Pinata", "c": "Activity"}, {"w": "Popping a Balloon", "c": "Action"}, {"w": "Wrapping a Present", "c": "Everyday"}, {"w": "Tearing Open a Gift", "c": "Event"}, {"w": "Putting Together Flat-Pack Furniture", "c": "Funny"}, {"w": "Hanging a Picture Crooked", "c": "Funny"}, {"w": "Watering a Dead Plant", "c": "Funny"}, {"w": "Talking to a Parrot", "c": "Funny"}, {"w": "Teaching a Dog to Sit", "c": "Everyday"}, {"w": "Playing Fetch", "c": "Everyday"}, {"w": "Cleaning Up After a Dog", "c": "Funny"}, {"w": "Scooping Ice Cream", "c": "Cooking"}, {"w": "Making Popcorn in a Pot", "c": "Cooking"}, {"w": "Blending a Smoothie Without the Lid", "c": "Funny"}, {"w": "Toasting Bread", "c": "Cooking"}, {"w": "Spreading Butter on Toast", "c": "Cooking"}, {"w": "Eating a Hot Chili Pepper", "c": "Funny"}, {"w": "Drinking Sour Milk", "c": "Funny"}, {"w": "Smelling Something Rotten", "c": "Funny"}, {"w": "Smelling Fresh Flowers", "c": "Everyday"}, {"w": "Picking Apples from a Tree", "c": "Activity"}, {"w": "Raking Leaves", "c": "Everyday"}, {"w": "Jumping into a Pile of Leaves", "c": "Activity"}, {"w": "Chasing a Butterfly", "c": "Activity"}, {"w": "Catching Fireflies", "c": "Activity"}, {"w": "Rowing Against the Current", "c": "Action"}, {"w": "Sailing a Yacht", "c": "Activity"}, {"w": "Steering a Pirate Ship", "c": "Character"}, {"w": "Walking the Plank", "c": "Character"}, {"w": "Digging for Treasure", "c": "Activity"}, {"w": "Opening a Treasure Chest", "c": "Activity"}, {"w": "Casting a Fishing Line", "c": "Activity"}, {"w": "Reeling in a Shark", "c": "Activity"}, {"w": "Surfing a Wipeout", "c": "Funny"}, {"w": "Paddleboarding", "c": "Activity"}, {"w": "Water Skiing", "c": "Sports"}, {"w": "Jet Skiing", "c": "Activity"}, {"w": "Riding a Motorcycle", "c": "Action"}, {"w": "Popping a Wheelie", "c": "Action"}, {"w": "Driving a Tractor", "c": "Action"}, {"w": "Operating a Crane", "c": "Job"}, {"w": "Driving a Bulldozer", "c": "Job"}, {"w": "Directing an Airplane on the Runway", "c": "Job"}, {"w": "Parachuting", "c": "Activity"}, {"w": "Hang Gliding", "c": "Activity"}, {"w": "Hot Air Ballooning", "c": "Activity"}, {"w": "Riding a Unicycle", "c": "Activity"}, {"w": "Walking on Stilts", "c": "Activity"}, {"w": "Pogo Stick Jumping", "c": "Activity"}, {"w": "Skateboarding Uphill", "c": "Activity"}, {"w": "Roller Skating Backwards", "c": "Activity"}, {"w": "Curling (Sweeping Ice)", "c": "Sports"}, {"w": "Kayaking Over a Waterfall", "c": "Activity"}, {"w": "Rock Climbing Without a Rope", "c": "Action"}, {"w": "Rappelling Down a Cliff", "c": "Action"}, {"w": "Crossing a Rope Bridge", "c": "Action"}, {"w": "Swinging on a Vine (Tarzan)", "c": "Character"}, {"w": "Running from a Rolling Boulder", "c": "Movie"}, {"w": "Escaping Quicksand", "c": "Action"}, {"w": "Fighting a Dragon", "c": "Fantasy"}, {"w": "Taming a Dragon", "c": "Fantasy"}, {"w": "Riding a Broomstick", "c": "Fantasy"}, {"w": "Mixing a Magic Potion", "c": "Fantasy"}, {"w": "Turning Invisible", "c": "Fantasy"}, {"w": "Teleporting", "c": "Fantasy"}, {"w": "Time Traveling", "c": "Sci-Fi"}, {"w": "Fighting with a Lightsaber", "c": "Movie"}, {"w": "Beaming Up (Star Trek)", "c": "Sci-Fi"}, {"w": "Walking Like a Robot", "c": "Funny"}, {"w": "Running Out of Battery (Robot)", "c": "Funny"}, {"w": "Transforming into a Car", "c": "Movie"}, {"w": "Spinning Like a Tornado", "c": "Action"}, {"w": "Melting Like a Snowman", "c": "Funny"}, {"w": "Growing Like a Tree", "c": "Nature"}, {"w": "Blooming Like a Flower", "c": "Nature"}, {"w": "Erupting Like a Volcano", "c": "Nature"}, {"w": "Shaking in an Earthquake", "c": "Nature"}, {"w": "Struck by Lightning", "c": "Funny"}, {"w": "Blowing in a Hurricane", "c": "Nature"}, {"w": "Singing in the Rain", "c": "Movie"}, {"w": "Dancing on the Ceiling", "c": "Music"}, {"w": "Playing a Harp", "c": "Music"}, {"w": "Playing an Accordion", "c": "Music"}, {"w": "Playing a Harmonica", "c": "Music"}, {"w": "Playing a Banjo", "c": "Music"}, {"w": "Playing a Tambourine", "c": "Music"}, {"w": "Ringing Church Bells", "c": "Action"}, {"w": "Yodeling on a Mountain", "c": "Music"}, {"w": "Beatboxing", "c": "Music"}, {"w": "Rapping on Stage", "c": "Music"}, {"w": "Crowd Surfing", "c": "Music"}, {"w": "Stage Diving", "c": "Music"}, {"w": "Taking a Bow", "c": "Event"}, {"w": "Clapping Enthusiastically", "c": "Event"}, {"w": "Booing a Referee", "c": "Sports"}, {"w": "Cheering a Winning Goal", "c": "Sports"}, {"w": "Doing the Mexican Wave", "c": "Sports"}, {"w": "High-Fiving Everyone", "c": "Event"}, {"w": "Fist Bumping", "c": "Everyday"}, {"w": "Giving a Bear Hug", "c": "Everyday"}, {"w": "Shaking Hands Formallly", "c": "Everyday"}, {"w": "Saluting", "c": "Action"}, {"w": "Waving Goodbye", "c": "Everyday"}, {"w": "Blowing a Kiss", "c": "Everyday"}, {"w": "Winking", "c": "Everyday"}, {"w": "Raising One Eyebrow", "c": "Funny"}, {"w": "Crossing Your Eyes", "c": "Funny"}, {"w": "Making a Duck Face", "c": "Funny"}, {"w": "Sticking Out Your Tongue", "c": "Funny"}, {"w": "Holding Your Breath", "c": "Action"}, {"w": "Checking Your Pulse", "c": "Everyday"}, {"w": "Taking Your Temperature", "c": "Everyday"}, {"w": "Putting on a Band-Aid", "c": "Everyday"}, {"w": "Walking on Crutches", "c": "Action"}, {"w": "Rolling in a Wheelchair", "c": "Action"}, {"w": "Wearing a Neck Brace", "c": "Funny"}, {"w": "Getting Your Eyes Checked", "c": "Everyday"}, {"w": "Getting a Massage", "c": "Activity"}, {"w": "Sitting in a Sauna", "c": "Activity"}, {"w": "Applying a Face Mask", "c": "Everyday"}, {"w": "Getting a Manicure", "c": "Activity"}, {"w": "Blowing on Wet Nail Polish", "c": "Everyday"}, {"w": "Checking Yourself in a Mirror", "c": "Everyday"}, {"w": "Flexing Muscles", "c": "Funny"}, {"w": "Posing Like a Bodybuilder", "c": "Funny"}, {"w": "Walking Like a Model", "c": "Activity"}, {"w": "Tripping on a Runway", "c": "Funny"}, {"w": "Knocking on a Door", "c": "Everyday"}, {"w": "Peeking Through a Keyhole", "c": "Action"}, {"w": "Ringing a Doorbell and Running", "c": "Funny"}, {"w": "Opening a Squeaky Door", "c": "Action"}, {"w": "Locking Yourself Out", "c": "Funny"}, {"w": "Climbing a Fence", "c": "Action"}, {"w": "Jumping Over a Hurdle", "c": "Sports"}, {"w": "Crawling Under a Laser Grid", "c": "Movie"}, {"w": "Defusing a Bomb", "c": "Movie"}, {"w": "Cracking a Safe", "c": "Movie"}, {"w": "Picking a Lock", "c": "Movie"}, {"w": "Handcuffing a Villain", "c": "Job"}, {"w": "Putting Up Caution Tape", "c": "Job"}, {"w": "Directing a Movie", "c": "Job"}, {"w": "Clapping a Movie Slate", "c": "Job"}, {"w": "Writing on a Whiteboard", "c": "Job"}, {"w": "Giving a Presentation", "c": "Job"}, {"w": "Falling Asleep in a Meeting", "c": "Funny"}, {"w": "Pretending to Work", "c": "Funny"}, {"w": "Celebrating Friday", "c": "Everyday"}, {"w": "Dreading Monday Morning", "c": "Funny"}];
-      }
-      _shuffledIndices(len, avoidTail) {
-        const avoid = new Set(avoidTail);
-        const rest = [], tail = [];
-        for (let i = 0; i < len; i++) (avoid.has(i) ? tail : rest).push(i);
-        for (let i = rest.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]]; }
-        for (let i = tail.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [tail[i], tail[j]] = [tail[j], tail[i]]; }
-        return rest.concat(tail);
-      }
-      _shuffle(arr) {
-        const a = [...arr];
-        for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
-        return a;
-      }
-      reset() {
-        if (!this.emojiDeck || !this.emojiDeck.length) this.emojiDeck = this._shuffledIndices(this.emojiBank.length, this.recentEmoji);
-        if (!this.charadesDeck || !this.charadesDeck.length) this.charadesDeck = this._shuffledIndices(this.charadesBank.length, this.recentChar);
-        this.scores = [0, 0];
-        this.turn = 0;
-        this.round = 1;
-        this.streak = 0;
-        this.fin = false;
-        this.btns = [];
-        this.feedback = '';
-        this.feedbackTimer = 0;
-        if (this.style === 'charades') {
-          this.phase = 'char_ready';
-          this.timer = 30.0;
-          this.charCard = null;
-        } else {
-          this._nextEmojiQ();
-        }
-        this._hud();
-      }
-      resize(w, h) { this.w = w; this.h = h; }
-      _hud() {
-        if (this.mode === 'solo') {
-          this.cb.updateHud([
-            { label: 'Round', value: `${Math.min(this.round, this.totalRounds)}/${this.totalRounds}` },
-            { label: 'Score', value: String(this.scores[0]) },
-            { label: 'Streak', value: String(this.streak) }
-          ]);
-        } else {
-          const lbl = this.mode === '1v1' ? ['P1', 'P2'] : ['Team A', 'Team B'];
-          this.cb.updateHud([
-            { label: lbl[0], value: String(this.scores[0]) },
-            { label: 'Round', value: `${Math.min(this.round, this.totalRounds)}/${this.totalRounds}` },
-            { label: lbl[1], value: String(this.scores[1]) }
-          ]);
-        }
-      }
-      _nextEmojiQ() {
-        if (!this.emojiDeck.length) this.emojiDeck = this._shuffledIndices(this.emojiBank.length, this.recentEmoji);
-        const idx = this.emojiDeck.pop();
-        this.recentEmoji.push(idx);
-        if (this.recentEmoji.length > 20) this.recentEmoji.shift();
-        Storage.setDeck('emoji', this.emojiDeck);
-        const item = this.emojiBank[idx];
-        this.curQ = item;
-        this.options = this._shuffle([item.a, ...item.d]);
-        this.timer = 20.0;
-        this.phase = 'emoji_play';
-        this.chosenIdx = -1;
-      }
-      _advanceRound() {
-        if (this.mode !== 'solo') this.turn = 1 - this.turn;
-        if (this.mode === 'solo' || this.turn === 0) this.round++;
-        if (this.round > this.totalRounds) {
-          this.fin = true;
-          let title = 'Game Complete!';
-          if (this.mode === 'solo') title = `Final Score: ${this.scores[0]}`;
-          else {
-            const lbl = this.mode === '1v1' ? ['Player 1', 'Player 2'] : ['Team A', 'Team B'];
-            title = this.scores[0] === this.scores[1] ? "It's a Tie!" : (this.scores[0] > this.scores[1] ? `${lbl[0]} Wins!` : `${lbl[1]} Wins!`);
-          }
-          Storage.saveGame('emojicharades', g => { g.wins++; if (Math.max(this.scores[0], this.scores[1]) > g.bestScore) g.bestScore = Math.max(this.scores[0], this.scores[1]); return false; });
-          AudioSys.win();
-          this.cb.gameOver({
-            title, subtitle: this.style === 'charades' ? 'Charades (Act It Out)' : 'Emoji Guess',
-            primaryLabel: this.mode === 'solo' ? 'Score' : 'Team A / P1', primaryVal: String(this.scores[0]),
-            secondaryLabel: this.mode === 'solo' ? 'Rounds' : 'Team B / P2', secondaryVal: String(this.mode === 'solo' ? this.totalRounds : this.scores[1]),
-            isRecord: false, summary: `Completed ${this.totalRounds} rounds!`
-          });
-          return;
-        }
-        if (this.style === 'charades') { this.phase = 'char_ready'; this.timer = 30.0; }
-        else this._nextEmojiQ();
-        this._hud();
-      }
-      _answerEmoji(idx) {
-        if (this.phase !== 'emoji_play') return;
-        this.chosenIdx = idx;
-        const ok = idx >= 0 && this.options[idx] === this.curQ.a;
-        if (ok) {
-          this.streak++;
-          const pts = 10 + (this.timer > 12 ? 5 : 0);
-          this.scores[this.turn] += pts;
-          this.feedback = `✓ CORRECT! +${pts} pts`;
-          AudioSys.pop(3);
-        } else {
-          this.streak = 0;
-          this.feedback = idx === -1 ? `TIME'S UP! Answer: ${this.curQ.a}` : `✗ Answer: ${this.curQ.a}`;
-          AudioSys.hit();
-        }
-        this.phase = 'emoji_wait';
-        this.feedbackTimer = 1.45;
-        this._hud();
-      }
-      onPointerDown(x, y) {
-        for (const b of this.btns) {
-          if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { b.fn(); return; }
-        }
-      }
-      update(dt) {
-        if (this.phase === 'emoji_play') {
-          this.timer -= dt;
-          if (this.timer <= 0) { this.timer = 0; this._answerEmoji(-1); }
-        } else if (this.phase === 'emoji_wait') {
-          this.feedbackTimer -= dt;
-          if (this.feedbackTimer <= 0) this._advanceRound();
-        } else if (this.phase === 'char_acting') {
-          this.timer -= dt;
-          if (this.timer <= 0) {
-            this.timer = 0;
-            this.phase = 'char_end';
-            this.feedback = `Time's Up! It was: ${this.charCard.w}`;
-            AudioSys.boom();
-          }
-        }
-      }
-      _btn(ctx, x, y, w, h, label, bg, border, fn, fontSz = 16) {
-        ctx.fillStyle = bg; ctx.strokeStyle = border; ctx.lineWidth = 2.2;
-        ctx.beginPath(); ctx.roundRect(x, y, w, h, 12); ctx.fill(); ctx.stroke();
-        ctx.fillStyle = '#f8fafc'; ctx.font = `800 ${fontSz}px Inter, sans-serif`;
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(label, x + w * 0.5, y + h * 0.5);
-        this.btns.push({ x, y, w, h, fn });
-      }
-      render() {
-        const ctx = this.ctx; ctx.fillStyle = '#060913'; ctx.fillRect(0, 0, this.w, this.h);
-        this.btns = [];
-        const cx = this.w * 0.5, compact = this.h < 450;
-        const tNames = this.mode === 'solo' ? ['SOLO'] : (this.mode === '1v1' ? ['PLAYER 1', 'PLAYER 2'] : ['TEAM A', 'TEAM B']);
-        const activeCol = this.turn === 0 ? '#38bdf8' : '#f59e0b';
-
-        if (this.phase === 'rules') {
-          const cw = clamp(this.w - 32, 280, 620), ch = clamp(this.h - 24, 280, 400);
-          const bx = cx - cw * 0.5, by = (this.h - ch) * 0.5;
-          ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.5;
-          ctx.beginPath(); ctx.roundRect(bx, by, cw, ch, 16); ctx.fill(); ctx.stroke();
-          ctx.fillStyle = '#38bdf8'; ctx.font = `900 ${compact ? 18 : 22}px Inter, sans-serif`; ctx.textAlign = 'center';
-          ctx.fillText('HOW TO PLAY — EMOJI & CHARADES', cx, by + 30);
-          const lines = this.style === 'charades' ? [
-            '1. TEAMMATES MUST LOOK AWAY while the Actor views the prompt!',
-            '2. Actor clicks "Reveal Secret Word", memorizes it, then starts 30s timer.',
-            '3. The word hides automatically so everyone can watch the Actor.',
-            '4. Act it out with ZERO talking or pointing at objects!',
-            '5. Click "They Guessed It!" to score +10 points before time runs out.'
-          ] : [
-            '1. Big emojis appear on the TV screen with a Category hint.',
-            '2. Guess the Movie, Song, Animal, Food, or Activity in 20 seconds.',
-            '3. Click A, B, C, or D on the TV remote to lock in your answer.',
-            '4. Fast answers (over 12s left) earn a +5 Speed Bonus!',
-            '5. Play Solo, 1v1, 2v2, or 3v3 across all rounds.'
-          ];
-          const stepY = compact ? 32 : 40;
-          ctx.fillStyle = '#e2e8f0'; ctx.font = `600 ${this.w < 500 || compact ? 13 : 16}px Inter, sans-serif`; ctx.textAlign = 'left';
-          lines.forEach((ln, i) => ctx.fillText(ln, bx + 22, by + 72 + i * stepY));
-          this._btn(ctx, cx - 100, by + ch - 54, 200, 42, 'Got It — Back', '#0ea5e9', '#38bdf8', () => { AudioSys.click(); this.phase = this.prevPhase; });
-          return;
-        }
-
-        if (this.style === 'charades') {
-          const cw = clamp(this.w - 32, 280, 580), ch = compact ? Math.min(280, this.h - 24) : 310;
-          const bx = cx - cw * 0.5, by = (this.h - ch) * 0.5;
-          ctx.fillStyle = '#0f172a'; ctx.strokeStyle = activeCol; ctx.lineWidth = 3;
-          ctx.beginPath(); ctx.roundRect(bx, by, cw, ch, 18); ctx.fill(); ctx.stroke();
-          ctx.fillStyle = activeCol; ctx.font = '900 22px Inter, sans-serif'; ctx.textAlign = 'center';
-          ctx.fillText(`${tNames[this.turn]} — CHARADES`, cx, by + 36);
-
-          if (this.phase === 'char_ready') {
-            ctx.fillStyle = '#ef4444'; ctx.font = `900 ${this.w < 460 ? 16 : 19}px Inter, sans-serif`;
-            ctx.fillText('TEAMMATES: LOOK AWAY FROM THE TV!', cx, by + 84);
-            ctx.fillStyle = '#cbd5e1'; ctx.font = '600 14px Inter, sans-serif';
-            ctx.fillText(`Only the Actor may peek • ${this.charadesDeck.length} fresh prompts left`, cx, by + 118);
-            this._btn(ctx, cx - 125, by + ch - 108, 250, 46, 'REVEAL SECRET WORD', '#8b5cf6', '#a78bfa', () => {
-              if (!this.charadesDeck.length) this.charadesDeck = this._shuffledIndices(this.charadesBank.length, this.recentChar);
-              const idx = this.charadesDeck.pop();
-              this.recentChar.push(idx);
-              if (this.recentChar.length > 25) this.recentChar.shift();
-              Storage.setDeck('charades', this.charadesDeck);
-              this.charCard = this.charadesBank[idx];
-              this.phase = 'char_peek';
-              AudioSys.click();
-            }, 16);
-            this._btn(ctx, cx - 90, by + ch - 50, 180, 34, 'Rules & How to Play', '#1e293b', '#475569', () => { AudioSys.click(); this.prevPhase = 'char_ready'; this.phase = 'rules'; }, 13);
-          } else if (this.phase === 'char_peek') {
-            ctx.fillStyle = '#94a3b8'; ctx.font = '700 14px Inter, sans-serif';
-            ctx.fillText(`CATEGORY: ${this.charCard.c.toUpperCase()}`, cx, by + 76);
-            ctx.fillStyle = '#fde047'; ctx.font = `900 ${this.w < 460 ? 22 : 26}px Inter, sans-serif`;
-            ctx.fillText(this.charCard.w, cx, by + 122);
-            ctx.fillStyle = '#cbd5e1'; ctx.font = '600 14px Inter, sans-serif';
-            ctx.fillText('Memorize it, then hide & start the 30s clock!', cx, by + 162);
-            this._btn(ctx, cx - 130, by + ch - 68, 260, 48, 'HIDE & START 30s TIMER', '#10b981', '#34d399', () => {
-              this.timer = 30.0; this.phase = 'char_acting'; AudioSys.dice();
-            }, 15);
-          } else if (this.phase === 'char_acting') {
-            ctx.fillStyle = this.timer <= 5 ? '#ef4444' : '#f8fafc';
-            ctx.font = `900 ${compact ? 34 : 42}px Inter, sans-serif`;
-            ctx.fillText(`${Math.ceil(this.timer)}s`, cx, by + 88);
-            ctx.fillStyle = '#cbd5e1'; ctx.font = '700 16px Inter, sans-serif';
-            ctx.fillText(`ACT IT OUT! (${this.charCard.c}) — NO TALKING!`, cx, by + 134);
-            this._btn(ctx, cx - 140, by + ch - 106, 280, 46, '✓ THEY GUESSED IT! (+10)', '#15803d', '#4ade80', () => {
-              this.scores[this.turn] += 10;
-              this.feedback = `✓ +10 Points! (${this.charCard.w})`;
-              this.phase = 'char_end'; AudioSys.pop(3); this._hud();
-            }, 15);
-            this._btn(ctx, cx - 75, by + ch - 48, 150, 34, 'Skip / Reveal', '#7f1d1d', '#ef4444', () => {
-              this.feedback = `Skipped! It was: ${this.charCard.w}`;
-              this.phase = 'char_end'; AudioSys.hit();
-            }, 13);
-          } else if (this.phase === 'char_end') {
-            ctx.fillStyle = '#4ade80'; ctx.font = '900 20px Inter, sans-serif';
-            ctx.fillText(this.feedback, cx, by + 114);
-            this._btn(ctx, cx - 110, by + ch - 68, 220, 46, 'Next Turn', '#0ea5e9', '#38bdf8', () => { AudioSys.click(); this._advanceRound(); }, 16);
-          }
-          return;
-        }
-
-        // EMOJI QUIZ MODE (adaptive for compact landscape heights too)
-        const barW = clamp(this.w - 60, 240, 580);
-        const barY = compact ? 10 : 18;
-        ctx.fillStyle = '#1e293b'; ctx.beginPath(); ctx.roundRect(cx - barW * 0.5, barY, barW, 12, 6); ctx.fill();
-        ctx.fillStyle = this.timer <= 5 ? '#ef4444' : '#38bdf8';
-        ctx.beginPath(); ctx.roundRect(cx - barW * 0.5, barY, barW * clamp(this.timer / 20, 0, 1), 12, 6); ctx.fill();
-
-        ctx.fillStyle = activeCol; ctx.font = '800 14px Inter, sans-serif'; ctx.textAlign = 'center';
-        ctx.fillText(`${tNames[this.turn]}  •  ${this.curQ.c.toUpperCase()}  •  ${Math.ceil(this.timer)}s`, cx, compact ? 38 : 48);
-
-        const emojiBoxW = clamp(this.w - 36, 260, 560);
-        const boxY = compact ? 54 : 68;
-        const boxH = compact ? 84 : 120;
-        ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#334155'; ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.roundRect(cx - emojiBoxW * 0.5, boxY, emojiBoxW, boxH, 16); ctx.fill(); ctx.stroke();
-        ctx.font = `${compact ? 38 : (this.w < 460 ? 44 : 56)}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(this.curQ.e, cx, boxY + boxH * 0.5);
-
-        if (this.phase === 'emoji_wait') {
-          ctx.fillStyle = this.feedback.startsWith('✓') ? '#4ade80' : '#fca5a5';
-          ctx.font = `900 ${compact ? 16 : 20}px Inter, sans-serif`;
-          ctx.fillText(this.feedback, cx, boxY + boxH + (compact ? 16 : 24));
-        }
-
-        const btnW = clamp((emojiBoxW - 14) * 0.5, 120, 270);
-        const btnH = compact ? 42 : 54;
-        const rowGap = compact ? 8 : 12;
-        const startY = boxY + boxH + (compact ? 32 : 46);
-        this.options.forEach((opt, i) => {
-          const col = i % 2, row = Math.floor(i / 2);
-          const bx = cx - btnW - 7 + col * (btnW + 14), by = startY + row * (btnH + rowGap);
-          let bg = '#1e293b', bd = '#475569';
-          if (this.phase === 'emoji_wait') {
-            if (opt === this.curQ.a) { bg = '#15803d'; bd = '#4ade80'; }
-            else if (i === this.chosenIdx) { bg = '#7f1d1d'; bd = '#ef4444'; }
-          }
-          const lbl = `${String.fromCharCode(65 + i)}. ${opt}`;
-          this._btn(ctx, bx, by, btnW, btnH, lbl, bg, bd, () => this._answerEmoji(i), compact || this.w < 480 ? 13 : 16);
-        });
-        this._btn(ctx, cx - 90, startY + 2 * (btnH + rowGap) + 4, 180, compact ? 30 : 34, 'Rules & How to Play', '#0f172a', '#334155', () => { AudioSys.click(); this.prevPhase = this.phase; this.phase = 'rules'; }, 12);
+      importState(s) {
+        if (!s || !s.scores) return;
+        this.scores = [...s.scores]; this.teamTurn = s.teamTurn || 0; this.roundNum = s.roundNum || 1;
+        this.phase = s.phase || 'ready'; this.timer = s.timer ?? 30; this.handicap = s.handicap || 0;
+        this.cardWords = s.cardWords || []; this.cardChecked = s.cardChecked || [];
+        this.cardsCleared = s.cardsCleared || 0; this.roundRaw = s.roundRaw || 0; this.roundNet = s.roundNet || 0;
+        if (s.recentWords) this.recentWords = s.recentWords;
+        this.fin = false; this._hud();
       }
     }
 
@@ -2949,15 +2913,14 @@
     const GAMES = [
       { id: 'chess', title: 'CLASSIC CHESS', cat: 'board', multi: true, catLabel: 'Strategy • 1P/2P', desc: 'Full 8×8 Chess with castling, en passant, promotion, checkmate, and 4 AI difficulty tiers.', obj: 'Checkmate your opponent’s King.', ctrls: ['Click any piece to see legal moves, then click a highlighted square to move.'], rules: 'Includes Castling, En Passant, Pawn Promotion to Queen, and Stalemate.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','medium','hard','extreme'], make: (c, cb, o) => new ChessGame(c, cb, o) },
       { id: 'ludo', title: 'CLASSIC LUDO', cat: 'board', multi: true, hasColors: true, catLabel: '2–4 Players', desc: 'Big readable board in Blue, Red, Green & Yellow with animated rolling dice and AI or 4P couch play.', obj: 'Race all 4 of your tokens around the board into the center home.', ctrls: ['On your turn, the dice appears in your corner—click the dice or your colored corner base (or press 1/2/3/4) to roll, then click a glowing token to move.'], rules: 'Ludo King rules: Roll 6 to leave base. Bonus roll on 6, capture, or entering Home. Three 6s in a row forfeit your turn. ★ squares & Start squares are safe.', modes: [{id:'ai-2',label:'1P vs 1 AI',pc:2,m:'ai'},{id:'ai-4',label:'1P vs 3 AI',pc:4,m:'ai'},{id:'2p',label:'2P Local',pc:2,m:'2p'},{id:'3p',label:'3P Local',pc:3,m:'2p'},{id:'4p',label:'4P Local',pc:4,m:'2p'}], diffs: null, make: (c, cb, o) => new LudoGame(c, cb, o) },
-      { id: 'snakes', title: 'SNAKES & LADDERS', cat: 'board', multi: true, hasColors: true, catLabel: '2–4 Players', desc: 'Clear 1–100 numbered board with real ladders, curved snakes, animated dice, and 1–4 players.', obj: 'Be the first player to reach square 100.', ctrls: ['Click anywhere on screen to roll the animated dice.'], rules: 'Roll a 6 to enter Square 1 from outside. Rolling a 6 gives a bonus roll. Landing on an opponent knocks them off the board!', modes: [{id:'ai-2',label:'1P vs AI',pc:2,m:'ai'},{id:'ai-4',label:'1P vs 3 AI',pc:4,m:'ai'},{id:'2p',label:'2P Local',pc:2,m:'2p'},{id:'3p',label:'3P Local',pc:3,m:'2p'},{id:'4p',label:'4P Local',pc:4,m:'2p'}], diffs: null, make: (c, cb, o) => new SnakesGame(c, cb, o) },
+      { id: 'snakes', title: 'SNAKES & LADDERS', cat: 'board', multi: true, hasColors: true, formats: [{id:'bounce',label:'Exact Roll (Bounce Back)'},{id:'classic',label:'Any Roll Wins'}], catLabel: '2–4 Players', desc: 'Clear 1–100 numbered board with real ladders, curved snakes, animated dice, and 1–4 players.', obj: 'Be the first player to reach square 100.', ctrls: ['Click anywhere on screen to roll the animated dice.'], rules: 'Roll a 6 to enter Square 1 from outside. Rolling a 6 gives a bonus roll. Landing on an opponent knocks them off the board!', modes: [{id:'ai-2',label:'1P vs AI',pc:2,m:'ai'},{id:'ai-4',label:'1P vs 3 AI',pc:4,m:'ai'},{id:'2p',label:'2P Local',pc:2,m:'2p'},{id:'3p',label:'3P Local',pc:3,m:'2p'},{id:'4p',label:'4P Local',pc:4,m:'2p'}], diffs: null, make: (c, cb, o) => new SnakesGame(c, cb, o) },
       { id: 'draughts', title: 'CLASSIC DRAUGHTS', cat: 'board', multi: true, catLabel: 'Board • 1P/2P', desc: 'Tournament wood 8×8 draughts with optional captures, King crowns, and 4 AI tiers up to Extremely Hard.', obj: 'Capture all opponent pieces or block all legal moves.', ctrls: ['Click any of your pieces, then click a highlighted diagonal square.'], rules: 'Captures are optional. Reach the far row to crown a King. Hard & Extreme use multi-move lookahead.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','normal','hard','extreme'], make: (c, cb, o) => new DraughtsGame(c, cb, o) },
       { id: 'connect4', title: 'CONNECT 4', cat: 'board', multi: true, sizes: ['7x6', '9x7'], formats: [{id:'single',label:'Single Game'},{id:'bo3',label:'Best of 3'}], catLabel: 'Board • 1P/2P', desc: 'Smooth falling discs! Choose Classic 7×6 (Connect 4) or Mega 9×7 (Connect 5) in Single or Best of 3.', obj: 'Connect 4 (or 5 on Mega Grid) discs in a row.', ctrls: ['Click any column to drop your disc.'], rules: 'Horizontal, vertical, or diagonal lines win. Best of 3 crowns the first player to 2 round wins.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','normal','hard'], make: (c, cb, o) => new Connect4Game(c, cb, o) },
       { id: 'ricochet', title: 'NEON RICOCHET', cat: 'sports', catLabel: 'Aim & Arcade', desc: 'Aim a laser sight at your own pace and launch bouncing orbs to shatter numbered blocks.', obj: 'Clear waves of blocks before they reach the bottom.', ctrls: ['Aim with cursor and click OK to fire.'], rules: 'Every 2 waves adds another orb to your volley.', modes: null, diffs: null, make: (c, cb) => new RicochetGame(c, cb) },
       { id: 'memory', title: 'MEMORY MATRIX', cat: 'classic', multi: true, sizes: ['4x4', '6x4'], catLabel: 'Memory • 1P/2P', desc: 'Flip tiles to match 8 pairs of fresh random numbers—Solo, vs AI, or 2-Player.', obj: 'Match more pairs than your opponent.', ctrls: ['Click any two tiles to flip them over.'], rules: 'Fresh random numbers every game. Matching a pair gives you another turn.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'},{id:'solo',label:'Solo'}], diffs: ['easy','normal','hard'], make: (c, cb, o) => new MemoryGame(c, cb, o) },
       { id: 'xo', title: 'XO ARENA', cat: 'board', multi: true, catLabel: 'Board • 1P/2P', desc: 'Classic Tic-Tac-Toe with unbeatable Minimax AI and 2-player mode.', obj: 'Align 3 X or O marks in a row.', ctrls: ['Click any empty square on the 3×3 grid.'], rules: 'First to 3 in a row wins.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','normal','hard'], make: (c, cb, o) => new XOGame(c, cb, o) },
-      { id: 'hangman', title: 'CYBER HANGMAN', cat: 'classic', catLabel: 'Word Game', desc: 'Guess from 500+ hidden words across 14 categories using a large on-screen A–Z keyboard.', obj: 'Reveal the hidden word before 6 wrong guesses.', ctrls: ['Click any letter button on the screen.'], rules: 'Check the category hint in the top bar.', modes: null, diffs: null, make: (c, cb) => new HangmanGame(c, cb) },
-      { id: 'wordrush', title: '30 SECONDS / WORD RUSH', cat: 'party', multi: true, sizes: ['15', '25', '35'], formats: [{id:'nodie',label:'No Handicap'},{id:'die',label:'Classic 0-1-2 Die'}], catLabel: 'Party • 1v1 / 2v2 / 3v3', desc: 'The living-room team word race with 700+ unique words! Describe 5 words in 30 seconds while guessers look away.', obj: 'Be the first team to reach the target score (15, 25, or 35 points).', ctrls: ['Guessers look away from the TV! Describer clicks Start 30s Round, then taps each guessed word on screen.'], rules: 'Describe the 5 words in any order without saying the word, parts of it, "starts with", or rhymes. Optional 0-1-2 Handicap Die subtracts from round points.', modes: [{id:'2v2',label:'2v2 Family'},{id:'3v3',label:'3v3 Party'},{id:'1v1',label:'1v1 Duel'}], diffs: null, make: (c, cb, o) => new WordRushGame(c, cb, o) },
-      { id: 'emojicharades', title: 'EMOJI GUESS & CHARADES', cat: 'party', multi: true, sizes: ['8', '12', '16'], formats: [{id:'emoji',label:'Emoji Quiz (A/B/C/D)'},{id:'charades',label:'Charades (Act It Out)'}], catLabel: 'Party • 1P / 1v1 / 2v2 / 3v3', desc: '700+ non-repeating Emoji puzzles & Charades prompts! Guess movies, songs & foods on TV or act them out.', obj: 'Score the most points across all rounds.', ctrls: ['Emoji Quiz: Click A/B/C/D before the 20s clock runs out.', 'Charades: Teammates look away while Actor peeks at the prompt, then click Hide & Start 30s Timer!'], rules: 'Emoji Quiz gives +10 pts (+5 speed bonus). Charades hides the secret word while the Actor performs silently for 30 seconds.', modes: [{id:'2v2',label:'2v2 Family'},{id:'3v3',label:'3v3 Party'},{id:'1v1',label:'1v1 Duel'},{id:'solo',label:'1 Player'}], diffs: null, make: (c, cb, o) => new EmojiCharadesGame(c, cb, o) }
+      { id: 'hangman', title: 'CYBER HANGMAN', cat: 'classic', catLabel: 'Word Game', desc: 'Guess from 1,200+ hidden words across 14 categories using a large on-screen A–Z keyboard.', obj: 'Reveal the hidden word before 6 wrong guesses.', ctrls: ['Click any letter button on the screen.'], rules: 'Check the category hint in the top bar.', modes: null, diffs: null, make: (c, cb) => new HangmanGame(c, cb) },
+      { id: 'wordrush', title: '30 SECONDS / WORD RUSH', cat: 'party', multi: true, sizes: ['15', '25', '35'], formats: [{id:'nodie',label:'No Handicap'},{id:'die',label:'Classic 0-1-2 Die'}], catLabel: 'Party • 1v1 / 2v2 / 3v3', desc: 'The living-room team word race with 1,200+ unique words! Describe 5 words in 30 seconds while guessers look away.', obj: 'Be the first team to reach the target score (15, 25, or 35 points).', ctrls: ['Guessers look away from the TV! Describer clicks Start 30s Round, then taps each guessed word on screen.'], rules: 'Describe the 5 words in any order without saying the word, parts of it, "starts with", or rhymes. Optional 0-1-2 Handicap Die subtracts from round points.', modes: [{id:'2v2',label:'2v2 Family'},{id:'3v3',label:'3v3 Party'},{id:'1v1',label:'1v1 Duel'}], diffs: null, make: (c, cb, o) => new WordRushGame(c, cb, o) }
     ];
 
     function drawThumb(canvas, id) {
@@ -2980,15 +2943,7 @@
         ctx.fillStyle = '#34d399'; ctx.font = '900 32px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText('30s', 160, 78);
         ctx.fillStyle = '#cbd5e1'; ctx.font = '700 13px Inter, sans-serif'; ctx.fillText('WORD RUSH', 160, 118);
-      } else if (id === 'emojicharades') {
-        ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#a78bfa'; ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.roundRect(70, 30, 180, 120, 14); ctx.fill(); ctx.stroke();
-        ctx.font = '38px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText('🦁 👑', 160, 82);
-        ctx.fillStyle = '#cbd5e1'; ctx.font = '700 12px Inter, sans-serif'; ctx.fillText('EMOJI & CHARADES', 160, 124);
-      } else if (id === 'ludo' || id === 'snakes') {
-        const cols = ['#ef4444','#3b82f6','#22c55e','#eab308'];
-        for (let i = 0; i < 4; i++) { ctx.fillStyle = cols[i]; ctx.fillRect(98 + (i % 2) * 64, 28 + Math.floor(i / 2) * 64, 58, 58); }
+
       } else if (id === 'penalty') {
         ctx.fillStyle = '#064e3b'; ctx.fillRect(0, 0, 320, 180);
         ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.strokeRect(70, 28, 180, 90);
@@ -3013,7 +2968,11 @@
         const card = document.createElement('article'); card.className = 'game-card';
         const tw = document.createElement('div'); tw.className = 'card-thumb';
         const cv = document.createElement('canvas'); drawThumb(cv, g.id); tw.appendChild(cv);
-        const bg = document.createElement('span'); bg.className = 'card-badge'; bg.textContent = g.catLabel; tw.appendChild(bg);
+        const savedSess = Storage.getSession(g.id);
+        const bg = document.createElement('span'); bg.className = 'card-badge';
+        bg.textContent = savedSess ? `Saved • ${g.catLabel}` : g.catLabel;
+        if (savedSess) { bg.style.borderColor = '#10b981'; bg.style.color = '#34d399'; }
+        tw.appendChild(bg);
         const bd = document.createElement('div'); bd.className = 'card-body';
         const h3 = document.createElement('h3'); h3.className = 'card-title'; h3.textContent = g.title;
         const p = document.createElement('p'); p.className = 'card-desc'; p.textContent = g.desc;
@@ -3028,10 +2987,10 @@
       }
 
       const hl = el('highlights-grid'); hl.textContent = '';
-      const totalWins = ['chess','ludo','snakes','draughts','connect4','memory','xo','hangman','wordrush','emojicharades'].reduce((s, k) => s + stats.games[k].wins, 0);
+      const totalWins = ['chess','ludo','snakes','draughts','connect4','memory','xo','hangman','wordrush'].reduce((s, k) => s + stats.games[k].wins, 0);
       const recent = stats.recentlyPlayed.map(id => GAMES.find(g => g.id === id)?.title).filter(Boolean);
       for (const item of [
-        { l: 'Total Sessions', v: String(stats.totalPlayed), s: 'Across 11 TV classics' },
+        { l: 'Total Sessions', v: String(stats.totalPlayed), s: 'Across 10 TV classics' },
         { l: 'Chess Wins', v: String(stats.games.chess.wins), s: 'Against AI engines' },
         { l: 'Total Victories', v: String(totalWins), s: 'All board & sports wins' },
         { l: 'Recently Played', v: recent[0] || 'None yet', s: recent.slice(1, 3).join(' • ') || 'Pick any game' }
@@ -3117,7 +3076,7 @@
       const sg = el('inst-size-group'), so = el('inst-size-options'); so.textContent = '';
       if (g.sizes && !inGame) {
         sg.classList.remove('hidden');
-        el('inst-size-label').textContent = g.id === 'wordrush' ? 'Target Score' : (g.id === 'emojicharades' ? 'Rounds' : 'Board Size');
+        el('inst-size-label').textContent = g.id === 'wordrush' ? 'Target Score' : (g.id === 'charades' ? 'Rounds' : 'Board Size');
         selSize = g.sizes.length === 3 ? g.sizes[1] : g.sizes[0];
         for (const sz of g.sizes) {
           const b = document.createElement('button'); b.className = `seg-btn${sz === selSize ? ' active' : ''}`; b.textContent = sizeLabels[sz] || sz;
@@ -3129,7 +3088,7 @@
       const fg = el('inst-format-group'), fo = el('inst-format-options'); fo.textContent = '';
       if (g.formats && !inGame) {
         fg.classList.remove('hidden');
-        el('inst-format-label').textContent = g.id === 'wordrush' ? 'Handicap Die' : (g.id === 'emojicharades' ? 'Game Style' : 'Match Format');
+        el('inst-format-label').textContent = g.id === 'wordrush' ? 'Handicap Die' : (g.id === 'emojicharades' ? 'Game Style' : (g.id === 'snakes' ? 'Finish Rule' : 'Match Format'));
         selFormat = g.formats[0].id;
         for (const fm of g.formats) {
           const b = document.createElement('button'); b.className = `seg-btn${fm.id === selFormat ? ' active' : ''}`; b.textContent = fm.label;
@@ -3148,12 +3107,20 @@
         }
       } else dg.classList.add('hidden');
 
-      el('btn-inst-start').textContent = inGame ? 'Resume Game' : 'Start Game';
+      const savedSess = !inGame ? Storage.getSession(g.id) : null;
+      el('inst-resume-block').classList.toggle('hidden', !savedSess);
+      el('btn-inst-start').textContent = inGame ? 'Resume Game' : (savedSess ? 'Start Fresh' : 'Start Game');
       el('btn-inst-start').dataset.inGame = inGame ? '1' : '0';
       el('modal-instructions').classList.remove('hidden');
     }
 
-    function launch() {
+    function saveActiveSession() {
+      if (!selGame || !activeGame || !activeGame.exportState) return;
+      if (activeGame.finished || activeGame.fin) { Storage.clearSession(selGame.id); return; }
+      Storage.saveSession(selGame.id, activeGame.exportState());
+    }
+
+    function launch(resumeData = null) {
       if (!selGame) return;
       el('modal-instructions').classList.add('hidden'); el('modal-gameover').classList.add('hidden'); el('modal-pause').classList.add('hidden');
       document.body.classList.add('in-gameplay'); el('screen-gameplay').classList.remove('hidden');
@@ -3161,7 +3128,10 @@
       Storage.recordPlay(selGame.id);
       const canvas = el('game-canvas'), ctx = canvas.getContext('2d');
       el('btn-hud-undo').classList.toggle('hidden', selGame.id !== 'chess');
-      activeGame = selGame.make(ctx, { updateHud: renderHud, gameOver: showOver }, { mode: selMode, playerCount: selPlayerCount, difficulty: selDiff, colors: [...selColors], gridSize: selSize, matchFormat: selFormat });
+      const opts = (resumeData && resumeData.opts) ? resumeData.opts : { mode: selMode, playerCount: selPlayerCount, difficulty: selDiff, colors: [...selColors], gridSize: selSize, matchFormat: selFormat };
+      activeGame = selGame.make(ctx, { updateHud: renderHud, gameOver: showOver }, opts);
+      if (resumeData && activeGame.importState) activeGame.importState(resumeData);
+      else Storage.clearSession(selGame.id);
       resizeCanvas(); canvas.focus();
       gameState = 'playing'; lastT = performance.now();
       if (rafId) cancelAnimationFrame(rafId);
@@ -3169,6 +3139,7 @@
     }
 
     function renderHud(metrics) {
+      if (gameState === 'playing') saveActiveSession();
       const c = el('hud-metrics'); c.textContent = '';
       for (const m of metrics) {
         const w = document.createElement('div'); w.className = 'hud-metric';
@@ -3196,8 +3167,13 @@
       else rafId = null;
     }
 
+    let pendingContinue = null;
     function showOver(d) {
       gameState = 'gameover'; if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+      pendingContinue = d.onContinue || null;
+      if (!pendingContinue && selGame) Storage.clearSession(selGame.id);
+      else saveActiveSession();
+      el('btn-go-continue').classList.toggle('hidden', !pendingContinue);
       el('go-subtitle').textContent = d.subtitle; el('go-title').textContent = d.title;
       el('go-primary-label').textContent = d.primaryLabel; el('go-primary-val').textContent = d.primaryVal;
       el('go-secondary-label').textContent = d.secondaryLabel; el('go-secondary-val').textContent = d.secondaryVal;
@@ -3229,13 +3205,27 @@
         AudioSys.unlock();
         if (el('btn-inst-start').dataset.inGame === '1') {
           el('modal-instructions').classList.add('hidden'); gameState = 'playing'; lastT = performance.now(); rafId = requestAnimationFrame(loop);
-        } else launch();
+        } else launch(null);
+      });
+      el('btn-inst-resume').addEventListener('click', () => {
+        AudioSys.unlock();
+        const saved = selGame ? Storage.getSession(selGame.id) : null;
+        launch(saved);
+      });
+      el('btn-go-continue').addEventListener('click', () => {
+        AudioSys.click();
+        el('modal-gameover').classList.add('hidden');
+        const fn = pendingContinue; pendingContinue = null;
+        if (fn) fn();
+        gameState = 'playing'; lastT = performance.now();
+        rafId = requestAnimationFrame(loop);
       });
       el('btn-hud-how').addEventListener('click', () => {
         if (gameState === 'playing' && selGame) { gameState = 'paused'; if (rafId) cancelAnimationFrame(rafId); openInst(selGame, true); }
       });
 
       el('btn-hud-exit').addEventListener('click', () => {
+        saveActiveSession();
         gameState = 'home'; if (rafId) cancelAnimationFrame(rafId); activeGame = null;
         document.body.classList.remove('in-gameplay'); el('screen-gameplay').classList.add('hidden'); renderHome();
       });
@@ -3272,7 +3262,9 @@
       cv.addEventListener('pointerdown', e => { AudioSys.unlock(); if (gameState === 'playing' && activeGame) { const p = coords(e); activeGame.onPointerDown?.(p.x, p.y); } });
       window.addEventListener('pointermove', e => { if (gameState === 'playing' && activeGame) { const p = coords(e); activeGame.onPointerMove?.(p.x, p.y); } });
       window.addEventListener('resize', () => { if (activeGame) resizeCanvas(); });
-      document.addEventListener('visibilitychange', () => { if (document.hidden && gameState === 'playing') el('btn-hud-pause').click(); });
+      document.addEventListener('visibilitychange', () => { if (document.hidden && gameState === 'playing') { saveActiveSession(); el('btn-hud-pause').click(); } });
+      window.addEventListener('beforeunload', () => saveActiveSession());
+      window.addEventListener('pagehide', () => saveActiveSession());
     }
 
     function init() {
@@ -3286,4 +3278,3 @@
   </script>
 </body>
 </html>
-```
