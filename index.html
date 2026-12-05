@@ -1257,7 +1257,7 @@
       </div>
 
       <div class="stage-wrapper" id="stage-wrapper">
-        <canvas id="game-canvas"></canvas>
+        <canvas id="game-canvas" tabindex="0"></canvas>
         <div class="touch-controls hidden" id="tank-touch-controls">
           <div class="joystick-zone left" id="joy-move">
             <div class="joystick-knob" id="joy-move-knob"></div>
@@ -1409,6 +1409,10 @@
             <span>Master Volume</span>
             <input type="range" id="set-volume" min="0" max="100" value="70" aria-label="Master Volume">
           </div>
+          <div class="setting-row">
+            <span>TV Remote Tank Auto-Aim</span>
+            <button class="toggle-switch on" id="set-toggle-tvaim" role="switch" aria-checked="true" aria-label="Toggle TV Remote Tank Auto-Aim"></button>
+          </div>
         </div>
 
         <div class="info-block">
@@ -1442,7 +1446,8 @@
           masterMuted: false,
           sfxEnabled: true,
           ambientEnabled: false,
-          volume: 0.7
+          volume: 0.7,
+          tvRemoteAutoAim: true
         },
         stats: {
           totalPlayed: 0,
@@ -1466,6 +1471,7 @@
           def.settings.ambientEnabled = Boolean(raw.settings.ambientEnabled);
           const v = Number(raw.settings.volume);
           def.settings.volume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.7;
+          def.settings.tvRemoteAutoAim = raw.settings.tvRemoteAutoAim !== undefined ? Boolean(raw.settings.tvRemoteAutoAim) : true;
         }
         if (raw.stats && typeof raw.stats === 'object') {
           def.stats.totalPlayed = Math.max(0, Math.floor(Number(raw.stats.totalPlayed) || 0));
@@ -1695,24 +1701,35 @@
       const justPressed = new Set();
       let activeHandler = null;
 
+      function normalizeCode(e) {
+        if (e.code && e.code !== 'Unidentified') return e.code;
+        const k = e.key;
+        if (k === 'Enter' || k === 'OK' || k === 'Select' || e.keyCode === 13) return 'Enter';
+        if (k === 'Backspace' || k === 'XF86Back' || k === 'BrowserBack' || e.keyCode === 461 || e.keyCode === 10009) return 'Back';
+        if (k === 'ArrowUp' || e.keyCode === 38) return 'ArrowUp';
+        if (k === 'ArrowDown' || e.keyCode === 40) return 'ArrowDown';
+        if (k === 'ArrowLeft' || e.keyCode === 37) return 'ArrowLeft';
+        if (k === 'ArrowRight' || e.keyCode === 39) return 'ArrowRight';
+        return k || String(e.keyCode || '');
+      }
+
       function onKeyDown(e) {
-        if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', ' '].includes(e.key)) {
-          if (document.body.classList.contains('in-gameplay')) {
-            e.preventDefault();
-          }
+        const code = normalizeCode(e);
+        const navKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', ' ', 'Enter', 'Backspace', 'Back', 'XF86Back'];
+        if (document.body.classList.contains('in-gameplay') && (navKeys.includes(e.key) || navKeys.includes(code))) {
+          e.preventDefault();
         }
-        const code = e.code || e.key;
         if (!keysDown.has(code)) {
           justPressed.add(code);
         }
         keysDown.add(code);
         if (activeHandler && activeHandler.onKeyDown) {
-          activeHandler.onKeyDown(e);
+          activeHandler.onKeyDown(e, code);
         }
       }
 
       function onKeyUp(e) {
-        const code = e.code || e.key;
+        const code = normalizeCode(e);
         keysDown.delete(code);
         if (activeHandler && activeHandler.onKeyUp) {
           activeHandler.onKeyUp(e);
@@ -1990,8 +2007,8 @@
         // Keyboard & Gamepad inputs
         if (InputManager.consumePress('ArrowLeft') || InputManager.consumePress('KeyA')) this.moveLane(-1);
         if (InputManager.consumePress('ArrowRight') || InputManager.consumePress('KeyD')) this.moveLane(1);
-        if (InputManager.consumePress('ArrowUp') || InputManager.consumePress('KeyW') || InputManager.consumePress('Space')) this.jump();
-        if (InputManager.consumePress('ArrowDown') || InputManager.consumePress('KeyS')) this.slide();
+        if (InputManager.consumePress('ArrowUp') || InputManager.consumePress('KeyW') || InputManager.consumePress('Space') || InputManager.consumePress('Enter') || InputManager.consumePress('Digit2')) this.jump();
+        if (InputManager.consumePress('ArrowDown') || InputManager.consumePress('KeyS') || InputManager.consumePress('Digit8')) this.slide();
 
         const pad = InputManager.getGamepad();
         if (pad) {
@@ -2439,6 +2456,8 @@
         this.winScore = 7;
         this.goalFreeze = 0;
         this.pointerActive = false;
+        this.strikeTimer = 0;
+        this.keyHoldTime = 0;
         this.puckTrail = [];
         this.particles.clear();
         this._computeMetrics();
@@ -2541,15 +2560,31 @@
           this.player.x += (tx - this.player.x) * Math.min(1, dt * 24);
           this.player.y += (ty - this.player.y) * Math.min(1, dt * 24);
         } else {
-          const spd = a.w * 1.35;
+          if (InputManager.consumePress('Enter') || InputManager.consumePress('Space') || InputManager.consumePress('Digit5')) {
+            this.strikeTimer = 0.16;
+            AudioEngine.click();
+          }
           let mx = 0, my = 0;
           if (InputManager.isDown('ArrowLeft') || InputManager.isDown('KeyA')) mx -= 1;
           if (InputManager.isDown('ArrowRight') || InputManager.isDown('KeyD')) mx += 1;
           if (InputManager.isDown('ArrowUp') || InputManager.isDown('KeyW')) my -= 1;
           if (InputManager.isDown('ArrowDown') || InputManager.isDown('KeyS')) my += 1;
-          if (mx !== 0 && my !== 0) { mx *= 0.7071; my *= 0.7071; }
-          this.player.x += mx * spd * dt;
-          this.player.y += my * spd * dt;
+          if (mx !== 0 || my !== 0) this.keyHoldTime = Math.min(0.4, this.keyHoldTime + dt);
+          else this.keyHoldTime = 0;
+          const ramp = 1 + this.keyHoldTime * 1.4;
+          const spd = a.w * 1.45 * ramp;
+          if (this.strikeTimer > 0) {
+            this.strikeTimer -= dt;
+            const dx = this.puck.x - this.player.x;
+            const dy = this.puck.y - this.player.y;
+            const d = Math.hypot(dx, dy) || 1;
+            this.player.x += (dx / d) * a.w * 2.6 * dt;
+            this.player.y += (dy / d) * a.w * 2.6 * dt;
+          } else {
+            if (mx !== 0 && my !== 0) { mx *= 0.7071; my *= 0.7071; }
+            this.player.x += mx * spd * dt;
+            this.player.y += my * spd * dt;
+          }
           this._clampEntities();
         }
         this.player.vx = (this.player.x - prevPX) / Math.max(dt, 0.001);
@@ -2820,7 +2855,7 @@
         this.w = 800;
         this.h = 600;
         this.particles = createParticlePool(140);
-        this.mouse = { x: 400, y: 200, down: false };
+        this.mouse = { x: 400, y: 200, down: false, active: false };
         this.joyMove = { x: 0, y: 0 };
         this.joyAim = { x: 0, y: 0, active: false };
         this.reset();
@@ -2898,11 +2933,13 @@
         this.mouse.x = x;
         this.mouse.y = y;
         this.mouse.down = true;
+        this.mouse.active = true;
       }
 
       onPointerMove(x, y) {
         this.mouse.x = x;
         this.mouse.y = y;
+        this.mouse.active = true;
       }
 
       onPointerUp() {
@@ -2981,15 +3018,29 @@
           this._moveTank(this.player, mx * pSpeed, my * pSpeed, dt);
         }
 
-        // Player Aiming & Shooting
-        if (this.joyAim.active) {
+        // Player Aiming & Shooting (Mouse, Touch Joystick, or TV Remote Auto-Aim / Manual)
+        if (InputManager.isDown('Digit1') || InputManager.isDown('KeyQ')) {
+          this.mouse.active = false;
+          this.player.turretAngle -= 3.2 * dt;
+        } else if (InputManager.isDown('Digit3') || InputManager.isDown('KeyE')) {
+          this.mouse.active = false;
+          this.player.turretAngle += 3.2 * dt;
+        } else if (this.joyAim.active) {
           this.player.turretAngle = Math.atan2(this.joyAim.y, this.joyAim.x);
-        } else {
+        } else if (this.mouse.active) {
           this.player.turretAngle = Math.atan2(this.mouse.y - this.player.y, this.mouse.x - this.player.x);
+        } else if (StorageManager.getSettings().tvRemoteAutoAim) {
+          const targetAngle = Math.atan2(this.enemy.y - this.player.y, this.enemy.x - this.player.x);
+          let diff = targetAngle - this.player.turretAngle;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          this.player.turretAngle += clamp(diff, -5.5 * dt, 5.5 * dt);
+        } else if (mLen > 0.08) {
+          this.player.turretAngle = this.player.bodyAngle;
         }
 
         this.player.cooldown = Math.max(0, this.player.cooldown - dt);
-        const wantsFire = this.mouse.down || InputManager.isDown('Space') || this.joyAim.active;
+        const wantsFire = this.mouse.down || InputManager.isDown('Space') || InputManager.isDown('Enter') || InputManager.isDown('Digit5') || this.joyAim.active;
         if (wantsFire && this.player.cooldown <= 0) {
           this._fire(this.player, 'player');
           this.player.cooldown = 0.42;
@@ -3239,6 +3290,7 @@
         this.winScore = 7;
         this.rally = 0;
         this.bestRally = 0;
+        this.p1Hold = 0;
         this.particles.clear();
         this._computeMetrics();
         this._resetBall(1);
@@ -3300,7 +3352,9 @@
         let p1Dir = 0;
         if (InputManager.isDown('KeyW') || (this.mode === 'ai' && InputManager.isDown('ArrowUp'))) p1Dir -= 1;
         if (InputManager.isDown('KeyS') || (this.mode === 'ai' && InputManager.isDown('ArrowDown'))) p1Dir += 1;
-        this.p1Y += p1Dir * pSpeed * dt;
+        if (p1Dir !== 0) this.p1Hold = Math.min(0.4, this.p1Hold + dt);
+        else this.p1Hold = 0;
+        this.p1Y += p1Dir * pSpeed * (1 + this.p1Hold * 1.45) * dt;
 
         // Pointer control
         for (const pt of this.pointers.values()) {
@@ -3511,6 +3565,7 @@
         this.finished = false;
         this.finishTimer = 0;
         this.aiTimer = 0;
+        this.cursorIdx = 4;
         this._computeBoardRect();
         this._syncHud();
       }
@@ -3663,6 +3718,21 @@
       }
 
       update(dt) {
+        if (!this.finished && !(this.mode === 'ai' && this.turn === 'O')) {
+          if (InputManager.consumePress('ArrowLeft')) this.cursorIdx = (this.cursorIdx % 3 === 0) ? this.cursorIdx + 2 : this.cursorIdx - 1;
+          if (InputManager.consumePress('ArrowRight')) this.cursorIdx = (this.cursorIdx % 3 === 2) ? this.cursorIdx - 2 : this.cursorIdx + 1;
+          if (InputManager.consumePress('ArrowUp')) this.cursorIdx = (this.cursorIdx < 3) ? this.cursorIdx + 6 : this.cursorIdx - 3;
+          if (InputManager.consumePress('ArrowDown')) this.cursorIdx = (this.cursorIdx > 5) ? this.cursorIdx - 6 : this.cursorIdx + 3;
+          if (InputManager.consumePress('Enter') || InputManager.consumePress('Space')) {
+            this._makeMove(this.cursorIdx);
+          }
+          for (let n = 1; n <= 9; n++) {
+            if (InputManager.consumePress(`Digit${n}`) || InputManager.consumePress(`Numpad${n}`)) {
+              this.cursorIdx = n - 1;
+              this._makeMove(n - 1);
+            }
+          }
+        }
         for (let i = 0; i < 9; i++) {
           if (this.cellAnim[i] > 0 && this.cellAnim[i] < 1) {
             this.cellAnim[i] = Math.min(1, this.cellAnim[i] + dt * 5.5);
@@ -3724,6 +3794,19 @@
         ctx.roundRect(r.x, r.y, r.size, r.size, 18);
         ctx.fill();
         ctx.stroke();
+
+        // D-pad / TV Remote Cursor Highlight
+        if (!this.finished) {
+          const cCol = this.cursorIdx % 3;
+          const cRow = Math.floor(this.cursorIdx / 3);
+          ctx.fillStyle = 'rgba(0, 240, 255, 0.08)';
+          ctx.strokeStyle = 'rgba(0, 240, 255, 0.55)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.roundRect(r.x + cCol * r.cell + 6, r.y + cRow * r.cell + 6, r.cell - 12, r.cell - 12, 10);
+          ctx.fill();
+          ctx.stroke();
+        }
 
         // Grid lines
         ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
@@ -3806,7 +3889,8 @@
         objective: 'Survive as long as possible, dodge cyber hazards, and stack energy orbs to multiply your score.',
         controls: [
           'Desktop: Left/Right or A/D to switch lanes, Up/W/Space to jump, Down/S to slide.',
-          'Mobile: Swipe left, right, up, or down anywhere on the track.'
+          'Mobile: Swipe left, right, up, or down anywhere on the track.',
+          'TV Remote: Left/Right to switch lanes, Up or OK to jump, Down to slide.'
         ],
         scoring: 'Distance and energy orbs build your score. Consecutive orbs raise your multiplier up to 5x. Grab green Aegis Shields to survive one impact.',
         modes: null,
@@ -3823,7 +3907,7 @@
         objective: 'Score 7 goals before your opponent, or lead when the 2-minute match timer expires.',
         controls: [
           'Mouse / Touch: Click or drag your paddle anywhere inside your defensive half.',
-          'Keyboard: WASD or Arrow keys for direct paddle movement.'
+          'Keyboard / TV Remote: D-pad/Arrows to move, OK/Enter (or 5) for Power Strike.'
         ],
         scoring: 'Each goal scores 1 point. Tied matches at 0:00 enter sudden-death overtime.',
         modes: null,
@@ -3840,7 +3924,8 @@
         objective: 'Use cover pillars to outmaneuver the enemy tank and reduce its armor to 0%.',
         controls: [
           'Desktop: WASD or Arrow keys to drive, Mouse to aim turret, Click or Space to fire.',
-          'Mobile: Left virtual joystick to drive, Right virtual joystick to aim and fire.'
+          'Mobile: Left virtual joystick to drive, Right virtual joystick to aim and fire.',
+          'TV Remote: D-pad to drive (turret auto-tracks enemy), OK/Enter (or 5) to fire.'
         ],
         scoring: 'Win faster with higher remaining armor to set a higher Combat Score.',
         modes: null,
@@ -3873,7 +3958,8 @@
         desc: 'Animated cyber Tic-Tac-Toe featuring unbeatable Minimax AI and instant local 2-player matches.',
         objective: 'Align three X or O marks horizontally, vertically, or diagonally before your opponent.',
         controls: [
-          'Click or tap any empty cell on the 3x3 grid to place your mark.'
+          'Click or tap any empty cell on the 3x3 grid to place your mark.',
+          'TV Remote: D-pad + OK/Enter to select a cell, or press 1–9 directly.'
         ],
         scoring: 'Session wins, losses, and draws are tracked across rematches.',
         modes: [{ id: 'ai', label: '1P vs AI' }, { id: '2p', label: '2P Local' }],
@@ -4200,6 +4286,7 @@
       }, { mode: selectedMode, difficulty: selectedDifficulty });
 
       resizeGameCanvas();
+      canvas.focus();
       gameState = 'playing';
       lastFrameTime = performance.now();
       if (rafId) cancelAnimationFrame(rafId);
@@ -4276,6 +4363,7 @@
     function resumeGame() {
       if (gameState !== 'paused') return;
       el('modal-pause').classList.add('hidden');
+      el('game-canvas').focus();
       gameState = 'playing';
       lastFrameTime = performance.now();
       rafId = requestAnimationFrame(gameLoop);
@@ -4336,6 +4424,7 @@
       setSwitch('set-toggle-master', masterOn);
       setSwitch('set-toggle-sfx', s.sfxEnabled);
       setSwitch('set-toggle-ambient', s.ambientEnabled);
+      setSwitch('set-toggle-tvaim', s.tvRemoteAutoAim);
       setSwitch('pause-toggle-master', masterOn);
       setSwitch('pause-toggle-sfx', s.sfxEnabled);
 
@@ -4460,6 +4549,12 @@
       el('set-toggle-sfx').addEventListener('click', toggleSfx);
       el('pause-toggle-sfx').addEventListener('click', toggleSfx);
       el('set-toggle-ambient').addEventListener('click', toggleAmbient);
+      el('set-toggle-tvaim').addEventListener('click', () => {
+        AudioEngine.unlock();
+        AudioEngine.click();
+        StorageManager.updateSettings({ tvRemoteAutoAim: !StorageManager.getSettings().tvRemoteAutoAim });
+        syncSoundUI();
+      });
       el('set-volume').addEventListener('input', onVolChange);
       el('pause-volume').addEventListener('input', onVolChange);
 
@@ -4516,8 +4611,8 @@
 
       // Escape key handling (Pause / Close Modal)
       InputManager.setHandler({
-        onKeyDown(e) {
-          if (e.key === 'Escape') {
+        onKeyDown(e, code) {
+          if (e.key === 'Escape' || code === 'Back' || e.key === 'XF86Back') {
             if (gameState === 'playing') pauseGame();
             else if (gameState === 'paused') resumeGame();
             else {
