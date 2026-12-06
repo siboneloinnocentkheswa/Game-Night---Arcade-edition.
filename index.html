@@ -855,27 +855,127 @@
         });
       }
       _evalBoard(st) {
-        const val = { P: 100, N: 320, B: 330, R: 500, Q: 900, K: 20000 };
-        const center = [
-          [0,0,0,0,0,0,0,0],
-          [0,5,5,5,5,5,5,0],
-          [0,5,15,20,20,15,5,0],
-          [0,5,20,30,30,20,5,0],
-          [0,5,20,30,30,20,5,0],
-          [0,5,15,20,20,15,5,0],
-          [0,5,5,5,5,5,5,0],
-          [0,0,0,0,0,0,0,0]
-        ];
-        let score = 0;
+        const val = { P: 100, N: 320, B: 335, R: 500, Q: 900, K: 20000 };
+        const pst = {
+          P: [
+            [0,0,0,0,0,0,0,0],
+            [50,50,50,50,50,50,50,50],
+            [10,10,20,30,30,20,10,10],
+            [5,5,10,27,27,10,5,5],
+            [0,0,0,24,24,0,0,0],
+            [5,-5,-10,0,0,-10,-5,5],
+            [5,10,10,-22,-22,10,10,5],
+            [0,0,0,0,0,0,0,0]
+          ],
+          N: [
+            [-50,-40,-30,-30,-30,-30,-40,-50],
+            [-40,-20,0,0,0,0,-20,-40],
+            [-30,0,12,16,16,12,0,-30],
+            [-30,5,16,22,22,16,5,-30],
+            [-30,0,16,22,22,16,0,-30],
+            [-30,5,12,16,16,12,5,-30],
+            [-40,-20,0,5,5,0,-20,-40],
+            [-50,-40,-30,-30,-30,-30,-40,-50]
+          ],
+          B: [
+            [-20,-10,-10,-10,-10,-10,-10,-20],
+            [-10,0,0,0,0,0,0,-10],
+            [-10,0,8,12,12,8,0,-10],
+            [-10,6,6,12,12,6,6,-10],
+            [-10,0,12,12,12,12,0,-10],
+            [-10,10,10,10,10,10,10,-10],
+            [-10,6,0,0,0,0,6,-10],
+            [-20,-10,-10,-10,-10,-10,-10,-20]
+          ],
+          R: [
+            [0,0,0,0,0,0,0,0],
+            [8,14,14,14,14,14,14,8],
+            [-5,0,0,0,0,0,0,-5],
+            [-5,0,0,0,0,0,0,-5],
+            [-5,0,0,0,0,0,0,-5],
+            [-5,0,0,0,0,0,0,-5],
+            [-5,0,0,0,0,0,0,-5],
+            [0,0,4,8,8,4,0,0]
+          ],
+          Q: [
+            [-20,-10,-10,-5,-5,-10,-10,-20],
+            [-10,0,0,0,0,0,0,-10],
+            [-10,0,5,5,5,5,0,-10],
+            [-5,0,5,5,5,5,0,-5],
+            [0,0,5,5,5,5,0,-5],
+            [-10,5,5,5,5,5,0,-10],
+            [-10,0,5,0,0,0,0,-10],
+            [-20,-10,-10,-5,-5,-10,-10,-20]
+          ],
+          K: [
+            [-30,-40,-40,-50,-50,-40,-40,-30],
+            [-30,-40,-40,-50,-50,-40,-40,-30],
+            [-30,-40,-40,-50,-50,-40,-40,-30],
+            [-30,-40,-40,-50,-50,-40,-40,-30],
+            [-20,-30,-30,-40,-40,-30,-30,-20],
+            [-10,-20,-20,-20,-20,-20,-20,-10],
+            [20,20,0,0,0,0,20,20],
+            [20,32,10,0,0,10,32,20]
+          ]
+        };
+        let score = 0, wBishops = 0, bBishops = 0;
+        const wPawnsCol = [0,0,0,0,0,0,0,0], bPawnsCol = [0,0,0,0,0,0,0,0];
         for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
           const p = st.b[r][c]; if (!p) continue;
-          let s = val[p.t] + (p.t !== 'K' ? center[r][c] : 0);
-          if (p.t === 'P') s += (p.c === 'b' ? r * 8 : (7 - r) * 8);
+          const tblRow = p.c === 'w' ? r : (7 - r);
+          const s = val[p.t] + pst[p.t][tblRow][c];
+          if (p.t === 'B') { if (p.c === 'w') wBishops++; else bBishops++; }
+          if (p.t === 'P') { if (p.c === 'w') wPawnsCol[c]++; else bPawnsCol[c]++; }
           score += p.c === 'b' ? s : -s;
+        }
+        if (bBishops >= 2) score += 35;
+        if (wBishops >= 2) score -= 35;
+        for (let c = 0; c < 8; c++) {
+          if (bPawnsCol[c] > 1) score -= (bPawnsCol[c] - 1) * 14;
+          if (wPawnsCol[c] > 1) score += (wPawnsCol[c] - 1) * 14;
         }
         return score;
       }
-      _minimax(st, depth, alpha, beta, isMax) {
+      _orderMoves(st, moves) {
+        const val = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 20 };
+        moves.sort((a, b) => {
+          const sa = (a.prom ? 90 : 0) + (a.cap ? (val[st.b[a.tr][a.tc]?.t || 'P'] * 10 - val[st.b[a.fr][a.fc]?.t || 'P']) : 0) + (a.castle ? 6 : 0);
+          const sb = (b.prom ? 90 : 0) + (b.cap ? (val[st.b[b.tr][b.tc]?.t || 'P'] * 10 - val[st.b[b.fr][b.fc]?.t || 'P']) : 0) + (b.castle ? 6 : 0);
+          return sb - sa;
+        });
+      }
+      _quiesce(st, alpha, beta, isMax, qDepth, budget) {
+        budget.nodes++;
+        const standPat = this._evalBoard(st);
+        if (qDepth <= 0 || budget.nodes >= budget.limit || ((budget.nodes & 63) === 0 && Date.now() > budget.deadline)) return standPat;
+        if (isMax) {
+          if (standPat >= beta) return beta;
+          if (alpha < standPat) alpha = standPat;
+          const caps = this._legalMoves(st, 'b').filter(m => m.cap || m.prom);
+          this._orderMoves(st, caps);
+          for (const m of caps) {
+            const v = this._quiesce(this._applyMove(st, m), alpha, beta, false, qDepth - 1, budget);
+            if (v >= beta) return beta;
+            if (v > alpha) alpha = v;
+            if (budget.nodes >= budget.limit) break;
+          }
+          return alpha;
+        } else {
+          if (standPat <= alpha) return alpha;
+          if (beta > standPat) beta = standPat;
+          const caps = this._legalMoves(st, 'w').filter(m => m.cap || m.prom);
+          this._orderMoves(st, caps);
+          for (const m of caps) {
+            const v = this._quiesce(this._applyMove(st, m), alpha, beta, true, qDepth - 1, budget);
+            if (v <= alpha) return alpha;
+            if (v < beta) beta = v;
+            if (budget.nodes >= budget.limit) break;
+          }
+          return beta;
+        }
+      }
+      _minimax(st, depth, alpha, beta, isMax, useQuiesce = false, budget = null) {
+        if (budget) budget.nodes++;
         const color = isMax ? 'b' : 'w';
         const moves = this._legalMoves(st, color);
         if (!moves.length) {
@@ -884,23 +984,26 @@
           if (inChk) return isMax ? -15000 - depth : 15000 + depth;
           return 0;
         }
-        if (depth === 0) return this._evalBoard(st);
-        // Move ordering: captures and promotions first for faster pruning
-        moves.sort((a, b) => (b.cap ? 10 : 0) + (b.prom ? 8 : 0) - ((a.cap ? 10 : 0) + (a.prom ? 8 : 0)));
+        if (depth === 0 || (budget && (budget.nodes >= budget.limit || ((budget.nodes & 63) === 0 && Date.now() > budget.deadline)))) {
+          return (useQuiesce && budget && budget.nodes < budget.limit)
+            ? this._quiesce(st, alpha, beta, isMax, 4, budget)
+            : this._evalBoard(st);
+        }
+        this._orderMoves(st, moves);
         if (isMax) {
           let best = -Infinity;
           for (const m of moves) {
-            const v = this._minimax(this._applyMove(st, m), depth - 1, alpha, beta, false);
+            const v = this._minimax(this._applyMove(st, m), depth - 1, alpha, beta, false, useQuiesce, budget);
             best = Math.max(best, v); alpha = Math.max(alpha, best);
-            if (beta <= alpha) break;
+            if (beta <= alpha || (budget && budget.nodes >= budget.limit)) break;
           }
           return best;
         } else {
           let best = Infinity;
           for (const m of moves) {
-            const v = this._minimax(this._applyMove(st, m), depth - 1, alpha, beta, true);
+            const v = this._minimax(this._applyMove(st, m), depth - 1, alpha, beta, true, useQuiesce, budget);
             best = Math.min(best, v); beta = Math.min(beta, best);
-            if (beta <= alpha) break;
+            if (beta <= alpha || (budget && budget.nodes >= budget.limit)) break;
           }
           return best;
         }
@@ -914,11 +1017,25 @@
           if (caps.length && Math.random() < 0.45) return caps[Math.floor(Math.random() * caps.length)];
           return moves[Math.floor(Math.random() * moves.length)];
         }
-        const depth = this.diff === 'medium' ? 1 : (this.diff === 'hard' ? 2 : 3);
-        moves.sort((a, b) => (b.cap ? 10 : 0) - (a.cap ? 10 : 0));
+        // Extreme opening book for crisp grandmaster responses on move 1
+        if (this.diff === 'extreme' && this.history.length === 1 && this.lastMove) {
+          const lm = this.lastMove;
+          let bookPick = null;
+          if (lm.fr === 6 && lm.fc === 4 && lm.tr === 4 && lm.tc === 4) {
+            bookPick = moves.find(m => m.fr === 1 && m.fc === 2 && m.tr === 3 && m.tc === 2); // Sicilian 1...c5
+          } else if (lm.fr === 6 && lm.fc === 3 && lm.tr === 4 && lm.tc === 3) {
+            bookPick = moves.find(m => m.fr === 0 && m.fc === 6 && m.tr === 2 && m.tc === 5); // Indian 1...Nf6
+          }
+          if (bookPick) return bookPick;
+        }
+        // Hard = old Extreme (depth 3), Extreme = depth 4 + Quiescence search + PSTs
+        const isExt = this.diff === 'extreme';
+        const depth = this.diff === 'medium' ? 2 : (this.diff === 'hard' ? 3 : 4);
+        const budget = isExt ? { nodes: 0, limit: 9000, deadline: Date.now() + 320 } : null;
+        this._orderMoves(st, moves);
         let bestScore = -Infinity, bestMoves = [];
         for (const m of moves) {
-          const v = this._minimax(this._applyMove(st, m), depth - 1, -Infinity, Infinity, false);
+          const v = this._minimax(this._applyMove(st, m), depth - 1, -Infinity, Infinity, false, isExt, budget);
           if (v > bestScore) { bestScore = v; bestMoves = [m]; }
           else if (v === bestScore) bestMoves.push(m);
         }
@@ -1067,7 +1184,7 @@
         const bw = clamp(this.w - 60, 200, 420), bx = (this.w - bw) * 0.5;
         ctx.fillStyle = '#1e293b'; ctx.beginPath(); ctx.roundRect(bx, 10, bw, 10, 5); ctx.fill();
         ctx.fillStyle = this.timeLeft <= 10 ? '#ef4444' : '#38bdf8';
-        ctx.beginPath(); ctx.roundRect(bx, 10, bw * clamp(this.timeLeft / 45, 0, 1), 10, 5); ctx.fill();
+        ctx.beginPath(); ctx.roundRect(bx, 10, bw * clamp(this.timeLeft / 60, 0, 1), 10, 5); ctx.fill();
         const br = this.br;
         // Tournament wood frame
         ctx.fillStyle = '#4a2c16';
@@ -1246,7 +1363,7 @@
           if (!this.players[this.turnIdx].finished) break;
         }
         this.consecSixes = 0;
-        this.turnLock = 0.8;
+        this.turnLock = 0;
         this.phase = 'roll'; this.statusMsg = ''; this.hoverToken = -1;
         if (this.players[this.turnIdx].isAi) this.aiT = 0.45;
         this._hud();
@@ -1357,7 +1474,7 @@
           const bx = this.br.x + corner.base[1] * this.br.cell;
           const by = this.br.y + corner.base[0] * this.br.cell;
           const bSize = this.br.cell * 6;
-          const hitDice = Math.hypot(x - db.x, y - db.y) <= db.size * 0.9;
+          const hitDice = Math.hypot(x - db.x, y - db.y) <= db.size * 1.15;
           const hitBase = x >= bx && x <= bx + bSize && y >= by && y <= by + bSize;
           if (hitDice || hitBase) {
             this._startRoll();
@@ -1582,7 +1699,7 @@
         if (cur.pos === 0) {
           if (this.dice === 6) {
             this.phase = 'hopping';
-            this.hop = { pl: cur, fromSq: 0, toSq: 1, finalSq: 1, t: 0, dur: 0.22 };
+            this.hop = { pl: cur, fromSq: 0, toSq: 1, path: [1], stepIdx: 0, t: 0, dur: 0.22 };
             this.statusMsg = `${cName} rolled 6 — Entered board!`;
             AudioSys.pop(3);
           } else {
@@ -2584,7 +2701,7 @@
         const pick = this.bag.pop();
         Storage.setDeck('hangman', this.bag);
         this.word = pick.w; this.hint = pick.c; this.guessed = new Set(); this.wrong = 0;
-        this.timeLeft = 45.0; this.lastSec = 45; this.fin = false;
+        this.timeLeft = 60.0; this.lastSec = 60; this.fin = false;
         this._comp(); this._hud();
       }
       _comp() {
@@ -2662,7 +2779,7 @@
       importState(s) {
         if (!s || !s.word) return;
         this.word = s.word; this.hint = s.hint || 'Word'; this.guessed = new Set(s.guessed || []);
-        this.wrong = s.wrong || 0; this.timeLeft = s.timeLeft ?? 45; this.lastSec = Math.ceil(this.timeLeft); this.fin = false;
+        this.wrong = s.wrong || 0; this.timeLeft = s.timeLeft ?? 60; this.lastSec = Math.ceil(this.timeLeft); this.fin = false;
         this._hud();
       }
     }
@@ -3225,13 +3342,13 @@
       });
 
       el('btn-hud-exit').addEventListener('click', () => {
-        saveActiveSession();
+        pendingContinue = null; saveActiveSession();
         gameState = 'home'; if (rafId) cancelAnimationFrame(rafId); activeGame = null;
         document.body.classList.remove('in-gameplay'); el('screen-gameplay').classList.add('hidden'); renderHome();
       });
       el('btn-hud-pause').addEventListener('click', () => { if (gameState === 'playing') { gameState = 'paused'; if (rafId) cancelAnimationFrame(rafId); syncAudioUI(); el('modal-pause').classList.remove('hidden'); } });
       el('btn-pause-resume').addEventListener('click', () => { el('modal-pause').classList.add('hidden'); gameState = 'playing'; lastT = performance.now(); rafId = requestAnimationFrame(loop); });
-      const restart = () => { el('modal-pause').classList.add('hidden'); el('modal-gameover').classList.add('hidden'); activeGame.reset(); gameState = 'playing'; lastT = performance.now(); if (rafId) cancelAnimationFrame(rafId); rafId = requestAnimationFrame(loop); };
+      const restart = () => { pendingContinue = null; el('modal-pause').classList.add('hidden'); el('modal-gameover').classList.add('hidden'); activeGame.reset(); gameState = 'playing'; lastT = performance.now(); if (rafId) cancelAnimationFrame(rafId); rafId = requestAnimationFrame(loop); };
       el('btn-hud-restart').addEventListener('click', restart); el('btn-pause-restart').addEventListener('click', restart); el('btn-go-restart').addEventListener('click', restart);
       const exitAll = () => el('btn-hud-exit').click();
       el('btn-pause-exit').addEventListener('click', () => { el('modal-pause').classList.add('hidden'); exitAll(); });
@@ -3278,3 +3395,4 @@
   </script>
 </body>
 </html>
+```
