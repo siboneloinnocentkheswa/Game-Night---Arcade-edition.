@@ -253,6 +253,7 @@
     .toggle-switch.on::after { transform: translateX(22px); background: #04070f; }
     input[type="range"] { accent-color: var(--cyan); width: 140px; }
 
+    body.dpad-active, body.dpad-active #game-canvas { cursor: none !important; }
     @media (max-width: 860px) {
       .hero-banner { grid-template-columns: 1fr; padding: 24px; }
       .hero-preview-box { order: -1; }
@@ -315,9 +316,9 @@
 
       <section>
         <div class="section-header">
-          <h2 class="section-title">TV Game Library (13)</h2>
+          <h2 class="section-title">TV Game Library (14)</h2>
           <div class="filter-pills" id="category-filters">
-            <button class="pill active" data-category="all">All (13)</button>
+            <button class="pill active" data-category="all">All (14)</button>
             <button class="pill" data-category="board">Board &amp; Strategy</button>
             <button class="pill" data-category="party">Party &amp; Family</button>
             <button class="pill" data-category="sports">Aim &amp; Sports</button>
@@ -586,7 +587,8 @@
             wordrush: { wins: 0, bestScore: 0, played: 0 },
             neondash: { bestPct: 0, stars: 0, played: 0, progress: {}, iconKit: { cube: 0, ship: 0, c1: '#38bdf8', c2: '#ec4899' }, customLevel: [] },
             stack: { best: 0, wins: 0, played: 0 },
-            jetpack: { best: 0, wins: 0, played: 0 }
+            jetpack: { best: 0, wins: 0, played: 0 },
+            pacman: { best: 0, wins: 0, played: 0 }
           }
         }
       });
@@ -4318,6 +4320,347 @@
       }
     }
 
+    /* ==================== 7F. GAME 14: NEON PAC-MAN (D-PAD TV CONTROLLER) ==================== */
+    class PacManGame {
+      constructor(ctx, cb, opts) {
+        this.ctx = ctx; this.cb = cb;
+        this.mode = opts.mode || '1p'; // '1p' | '2p'
+        this.w = 800; this.h = 600;
+        this.fx = createEffects();
+        // 19x21 classic arcade layout: #=wall, .=pellet, o=power, ' '=empty, -=ghost door, T=tunnel
+        this.template = [
+          '###################',
+          '#........#........#',
+          '#o##.###.#.###.##o#',
+          '#.................#',
+          '#.##.#.#####.#.##.#',
+          '#....#...#...#....#',
+          '####.### # ###.####',
+          '   #.#       #.#   ',
+          '####.# ##-## #.####',
+          'T   .  #   #  .   T',
+          '####.# ##### #.####',
+          '   #.#       #.#   ',
+          '####.# ##### #.####',
+          '#........#........#',
+          '#.##.###.#.###.##.#',
+          '#o.#..... .....#.o#',
+          '##.#.#.#####.#.#.##',
+          '#....#...#...#....#',
+          '#.######.#.######.#',
+          '#.................#',
+          '###################'
+        ];
+        this.ROWS = this.template.length;
+        this.COLS = this.template[0].length;
+        this.duel = { turn: 0, p1Score: 0, p2Score: 0 };
+        this.swipeStart = null;
+        this.reset();
+      }
+      reset() {
+        this.duel = { turn: 0, p1Score: 0, p2Score: 0 };
+        this._initMatch();
+      }
+      _initMatch() {
+        this.score = 0;
+        this.lives = 3;
+        this.level = 1;
+        this.fin = false;
+        this.duelWait = false;
+        this.fx.clear();
+        this._loadLevel();
+        this._comp();
+        this._hud();
+      }
+      _loadLevel() {
+        this.grid = this.template.map(row => [...row]);
+        this.pelletsLeft = 0;
+        for (let r = 0; r < this.ROWS; r++) for (let c = 0; c < this.COLS; c++) {
+          if (this.grid[r][c] === '.' || this.grid[r][c] === 'o') this.pelletsLeft++;
+        }
+        this.pelletsEaten = 0;
+        this.fruit = null;
+        this._resetActors();
+      }
+      _resetActors() {
+        this.pac = { x: 9.5, y: 15.5, dir: { dx: 0, dy: 0 }, nextDir: { dx: -1, dy: 0 }, mouth: 0, wakaTick: 0 };
+        this.frightTimer = 0;
+        this.ghostCombo = 0;
+        this.ghosts = [
+          { name: 'red', col: '#ef4444', x: 9.5, y: 7.5, dir: { dx: -1, dy: 0 }, home: { x: 17, y: 1 }, eaten: false },
+          { name: 'pink', col: '#ec4899', x: 9.5, y: 9.5, dir: { dx: 0, dy: -1 }, home: { x: 1, y: 1 }, eaten: false },
+          { name: 'cyan', col: '#38bdf8', x: 8.5, y: 9.5, dir: { dx: 1, dy: 0 }, home: { x: 17, y: 19 }, eaten: false },
+          { name: 'orange', col: '#f59e0b', x: 10.5, y: 9.5, dir: { dx: -1, dy: 0 }, home: { x: 1, y: 19 }, eaten: false }
+        ];
+      }
+      _comp() {
+        // 3% TV overscan safe margin
+        const safeW = this.w * 0.94, safeH = this.h * 0.92;
+        const cell = clamp(Math.floor(Math.min(safeW / this.COLS, safeH / this.ROWS)), 12, 30);
+        this.cell = cell;
+        this.bx = Math.floor((this.w - cell * this.COLS) * 0.5);
+        this.by = Math.floor((this.h - cell * this.ROWS) * 0.5);
+      }
+      resize(w, h) { this.w = w; this.h = h; this._comp(); }
+      _hud() {
+        const best = Storage.getStats().games.pacman?.best || 0;
+        const items = [
+          { label: 'Score', value: String(this.score) },
+          { label: 'Lives', value: String(this.lives) },
+          { label: 'Level', value: String(this.level) },
+          { label: 'Best', value: String(Math.max(best, this.score)) }
+        ];
+        if (this.mode === '2p') items.push({ label: 'Duel', value: `P${this.duel.turn + 1}` });
+        this.cb.updateHud(items);
+      }
+      _setDir(dx, dy) {
+        if (this.duelWait) { this.duelWait = false; this._initMatch(); return; }
+        if (this.fin) return;
+        this.pac.nextDir = { dx, dy };
+      }
+      onKeyDown(e) {
+        const k = e.key, kc = e.keyCode;
+        if (k === 'ArrowUp' || k === 'w' || k === 'W' || kc === 38) { e.preventDefault(); e.stopPropagation(); document.body.classList.add('dpad-active'); this._setDir(0, -1); }
+        else if (k === 'ArrowDown' || k === 's' || k === 'S' || kc === 40) { e.preventDefault(); e.stopPropagation(); document.body.classList.add('dpad-active'); this._setDir(0, 1); }
+        else if (k === 'ArrowLeft' || k === 'a' || k === 'A' || kc === 37) { e.preventDefault(); e.stopPropagation(); document.body.classList.add('dpad-active'); this._setDir(-1, 0); }
+        else if (k === 'ArrowRight' || k === 'd' || k === 'D' || kc === 39) { e.preventDefault(); e.stopPropagation(); document.body.classList.add('dpad-active'); this._setDir(1, 0); }
+        else if (k === 'Enter' || k === 'Accept' || kc === 13 || kc === 23) {
+          e.preventDefault(); e.stopPropagation();
+          if (this.duelWait) { this.duelWait = false; this._initMatch(); }
+        }
+      }
+      onPointerDown(x, y) {
+        document.body.classList.remove('dpad-active');
+        if (this.duelWait) { this.duelWait = false; this._initMatch(); return; }
+        this.swipeStart = { x, y };
+        // Also support click-relative steering for TV pointer mode!
+        const px = this.bx + this.pac.x * this.cell, py = this.by + this.pac.y * this.cell;
+        const dx = x - px, dy = y - py;
+        if (Math.hypot(dx, dy) > 14) {
+          if (Math.abs(dx) > Math.abs(dy)) this._setDir(dx > 0 ? 1 : -1, 0);
+          else this._setDir(0, dy > 0 ? 1 : -1);
+        }
+      }
+      onPointerUp(x, y) {
+        if (!this.swipeStart || x === undefined) return;
+        const dx = x - this.swipeStart.x, dy = y - this.swipeStart.y;
+        this.swipeStart = null;
+        if (Math.hypot(dx, dy) > 22) {
+          if (Math.abs(dx) > Math.abs(dy)) this._setDir(dx > 0 ? 1 : -1, 0);
+          else this._setDir(0, dy > 0 ? 1 : -1);
+        }
+      }
+      _isWall(c, r, allowDoor = false) {
+        if (r < 0 || r >= this.ROWS) return true;
+        if (c < 0 || c >= this.COLS) return r !== 9; // Row 9 is warp tunnel
+        const ch = this.grid[r][c];
+        return ch === '#' || (!allowDoor && ch === '-');
+      }
+      _canMove(x, y, dx, dy, allowDoor = false) {
+        const c = Math.floor(x + dx * 0.52), r = Math.floor(y + dy * 0.52);
+        return !this._isWall(c, r, allowDoor);
+      }
+      _finishRun() {
+        const prev = Storage.getStats().games.pacman?.best || 0;
+        const rec = Storage.saveGame('pacman', g => { if (this.score > (g.best || 0)) { g.best = this.score; return true; } return false; });
+        if (this.mode === '2p') {
+          if (this.duel.turn === 0) {
+            this.duel.p1Score = this.score; this.duel.turn = 1; this.duelWait = true; this._hud(); return;
+          }
+          this.duel.p2Score = this.score; this.fin = true;
+          Storage.saveGame('pacman', g => { g.wins = (g.wins || 0) + 1; return false; });
+          const title = this.duel.p1Score === this.score ? "It's a Tie!" : (this.duel.p1Score > this.score ? 'Player 1 Wins!' : 'Player 2 Wins!');
+          this.cb.gameOver({ title, subtitle: 'Neon Pac-Man • 2P Duel', primaryLabel: 'Player 1', primaryVal: String(this.duel.p1Score), secondaryLabel: 'Player 2', secondaryVal: String(this.score), isRecord: false, summary: 'High-score arcade duel complete!' });
+          return;
+        }
+        this.fin = true;
+        AudioSys.lose();
+        this.cb.gameOver({ title: 'Game Over', subtitle: 'Neon Pac-Man', primaryLabel: 'Score', primaryVal: String(this.score), secondaryLabel: 'Best', secondaryVal: String(Math.max(prev, this.score)), isRecord: rec, summary: `Reached Level ${this.level}!` });
+      }
+      update(dt) {
+        this.fx.update(dt);
+        if (this.fin || this.duelWait) return;
+
+        const p = this.pac;
+        const pacSpd = 6.2 + Math.min(2.2, (this.level - 1) * 0.35);
+        p.mouth += dt * 12;
+        if (this.frightTimer > 0) this.frightTimer = Math.max(0, this.frightTimer - dt);
+
+        // Forgiving corner pre-turn when near tile center (within 0.36 tile)
+        const cx = Math.floor(p.x) + 0.5, cy = Math.floor(p.y) + 0.5;
+        if ((p.nextDir.dx !== p.dir.dx || p.nextDir.dy !== p.dir.dy)) {
+          const reverse = p.nextDir.dx === -p.dir.dx && p.nextDir.dy === -p.dir.dy;
+          const nearCenter = Math.abs(p.x - cx) < 0.36 && Math.abs(p.y - cy) < 0.36;
+          if ((reverse || nearCenter) && !this._isWall(Math.floor(cx) + p.nextDir.dx, Math.floor(cy) + p.nextDir.dy)) {
+            if (!reverse) { p.x = cx; p.y = cy; }
+            p.dir = { ...p.nextDir };
+          }
+        }
+
+        // Move Pac-Man
+        const nx = p.x + p.dir.dx * pacSpd * dt, ny = p.y + p.dir.dy * pacSpd * dt;
+        if (this._canMove(nx, ny, p.dir.dx, p.dir.dy)) {
+          p.x = nx; p.y = ny;
+        } else {
+          p.x = Math.floor(p.x) + 0.5; p.y = Math.floor(p.y) + 0.5;
+        }
+        // Warp tunnel
+        if (p.x < 0.2) p.x = this.COLS - 0.3;
+        else if (p.x > this.COLS - 0.2) p.x = 0.3;
+
+        // Eat pellets / power pellets / fruit
+        const pc = clamp(Math.floor(p.x), 0, this.COLS - 1), pr = clamp(Math.floor(p.y), 0, this.ROWS - 1);
+        const tile = this.grid[pr][pc];
+        if (tile === '.' || tile === 'o') {
+          this.grid[pr][pc] = ' ';
+          this.pelletsLeft--; this.pelletsEaten++;
+          if (tile === '.') {
+            this.score += 10;
+            p.wakaTick = (p.wakaTick + 1) % 2;
+            AudioSys.pop(p.wakaTick);
+          } else {
+            this.score += 50;
+            this.frightTimer = Math.max(4.5, 7.5 - this.level * 0.4);
+            this.ghostCombo = 0;
+            this.fx.popup(this.bx + p.x * this.cell, this.by + p.y * this.cell - 12, 'POWER!', '#38bdf8');
+            AudioSys.win();
+          }
+          if (this.pelletsEaten === 45 || this.pelletsEaten === 105) {
+            this.fruit = { x: 9.5, y: 11.5, timer: 9.0 };
+          }
+          this._hud();
+          if (this.pelletsLeft <= 0) {
+            this.level++;
+            this.fx.celebrate(this.w, this.h);
+            AudioSys.win();
+            this._loadLevel();
+            this._hud();
+            return;
+          }
+        }
+        if (this.fruit) {
+          this.fruit.timer -= dt;
+          if (Math.hypot(p.x - this.fruit.x, p.y - this.fruit.y) < 0.7) {
+            this.score += 500;
+            this.fx.popup(this.bx + this.fruit.x * this.cell, this.by + this.fruit.y * this.cell, '+500 FRUIT!', '#ec4899');
+            AudioSys.win(); this.fruit = null; this._hud();
+          } else if (this.fruit.timer <= 0) this.fruit = null;
+        }
+
+        // Update 4 Ghosts with distinct target logic
+        const gSpdBase = 4.6 + Math.min(2.2, (this.level - 1) * 0.35);
+        for (const g of this.ghosts) {
+          const gSpd = g.eaten ? 8.5 : (this.frightTimer > 0 ? gSpdBase * 0.62 : gSpdBase);
+          const gcx = Math.floor(g.x) + 0.5, gcy = Math.floor(g.y) + 0.5;
+          const prevTileX = Math.floor(g.x), prevTileY = Math.floor(g.y);
+          g.x += g.dir.dx * gSpd * dt;
+          g.y += g.dir.dy * gSpd * dt;
+          if (g.x < 0.2) g.x = this.COLS - 0.3;
+          else if (g.x > this.COLS - 0.2) g.x = 0.3;
+
+          const curC = Math.floor(g.x), curR = Math.floor(g.y);
+          const crossedCenter = (Math.abs(g.x - gcx) < gSpd * dt * 1.2 && Math.abs(g.y - gcy) < gSpd * dt * 1.2) || this._isWall(Math.floor(g.x + g.dir.dx * 0.52), Math.floor(g.y + g.dir.dy * 0.52), true);
+          if (crossedCenter) {
+            g.x = gcx; g.y = gcy;
+            if (g.eaten && Math.hypot(g.x - 9.5, g.y - 9.5) < 1.0) g.eaten = false;
+            const dirs = [[0,-1],[0,1],[-1,0],[1,0]].filter(([dx, dy]) => !(dx === -g.dir.dx && dy === -g.dir.dy) && !this._isWall(curC + dx, curR + dy, true));
+            const choices = dirs.length ? dirs : [[-g.dir.dx, -g.dir.dy]];
+            let tx = p.x, ty = p.y;
+            if (g.eaten) { tx = 9.5; ty = 9.5; }
+            else if (this.frightTimer > 0) { const pk = choices[Math.floor(Math.random() * choices.length)]; g.dir = { dx: pk[0], dy: pk[1] }; }
+            else if (g.name === 'pink') { tx = p.x + p.dir.dx * 4; ty = p.y + p.dir.dy * 4; }
+            else if (g.name === 'cyan') { tx = p.x + p.dir.dx * 2 - 2; ty = p.y + p.dir.dy * 2; }
+            else if (g.name === 'orange' && Math.hypot(g.x - p.x, g.y - p.y) < 6) { tx = g.home.x; ty = g.home.y; }
+
+            if (this.frightTimer <= 0 || g.eaten) {
+              choices.sort((a, b) => Math.hypot(curC + a[0] - tx, curR + a[1] - ty) - Math.hypot(curC + b[0] - tx, curR + b[1] - ty));
+              g.dir = { dx: choices[0][0], dy: choices[0][1] };
+            }
+          }
+
+          if (Math.hypot(p.x - g.x, p.y - g.y) < 0.62 && !g.eaten) {
+            if (this.frightTimer > 0) {
+              g.eaten = true;
+              this.ghostCombo++;
+              const pts = 200 * Math.pow(2, this.ghostCombo - 1);
+              this.score += pts;
+              this.fx.popup(this.bx + g.x * this.cell, this.by + g.y * this.cell, `+${pts}`, '#38bdf8');
+              AudioSys.pop(4); this._hud();
+            } else {
+              this.lives--;
+              AudioSys.boom();
+              this._hud();
+              if (this.lives <= 0) { this._finishRun(); return; }
+              this._resetActors();
+              return;
+            }
+          }
+        }
+      }
+      render() {
+        const ctx = this.ctx; ctx.fillStyle = '#04070f'; ctx.fillRect(0, 0, this.w, this.h);
+        const s = this.cell, ox = this.bx, oy = this.by;
+
+        for (let r = 0; r < this.ROWS; r++) for (let c = 0; c < this.COLS; c++) {
+          const ch = this.grid[r][c], x = ox + c * s, y = oy + r * s;
+          if (ch === '#') {
+            ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#2563eb'; ctx.lineWidth = 2;
+            ctx.fillRect(x + 1, y + 1, s - 2, s - 2); ctx.strokeRect(x + 2, y + 2, s - 4, s - 4);
+          } else if (ch === '-') {
+            ctx.fillStyle = '#ec4899'; ctx.fillRect(x, y + s * 0.4, s, s * 0.2);
+          } else if (ch === '.') {
+            ctx.fillStyle = '#fde047'; ctx.beginPath(); ctx.arc(x + s * 0.5, y + s * 0.5, Math.max(2, s * 0.13), 0, Math.PI * 2); ctx.fill();
+          } else if (ch === 'o') {
+            const pulse = 0.24 + 0.08 * Math.sin(performance.now() * 0.01);
+            ctx.fillStyle = '#38bdf8'; ctx.beginPath(); ctx.arc(x + s * 0.5, y + s * 0.5, s * pulse, 0, Math.PI * 2); ctx.fill();
+          }
+        }
+
+        if (this.fruit) {
+          const fx = ox + this.fruit.x * s, fy = oy + this.fruit.y * s;
+          ctx.fillStyle = '#ec4899'; ctx.beginPath(); ctx.arc(fx, fy, s * 0.34, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#22c55e'; ctx.fillRect(fx - 2, fy - s * 0.42, 4, s * 0.2);
+        }
+
+        // Ghosts
+        for (const g of this.ghosts) {
+          const gx = ox + g.x * s, gy = oy + g.y * s, r = s * 0.4;
+          if (!g.eaten) {
+            ctx.fillStyle = this.frightTimer > 0 ? (this.frightTimer < 2 && Math.floor(this.frightTimer * 10) % 2 === 0 ? '#f8fafc' : '#2563eb') : g.col;
+            ctx.beginPath(); ctx.arc(gx, gy - r * 0.1, r, Math.PI, 0); ctx.lineTo(gx + r, gy + r * 0.9); ctx.lineTo(gx - r, gy + r * 0.9); ctx.closePath(); ctx.fill();
+          }
+          ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(gx - r * 0.32, gy - r * 0.15, r * 0.26, 0, Math.PI * 2); ctx.arc(gx + r * 0.32, gy - r * 0.15, r * 0.26, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#0f172a'; ctx.beginPath(); ctx.arc(gx - r * 0.32 + g.dir.dx * 2, gy - r * 0.15 + g.dir.dy * 2, r * 0.13, 0, Math.PI * 2); ctx.arc(gx + r * 0.32 + g.dir.dx * 2, gy - r * 0.15 + g.dir.dy * 2, r * 0.13, 0, Math.PI * 2); ctx.fill();
+        }
+
+        // Pac-Man
+        const p = this.pac, px = ox + p.x * s, py = oy + p.y * s;
+        const ang = Math.atan2(p.dir.dy, p.dir.dx) || 0;
+        const open = (p.dir.dx === 0 && p.dir.dy === 0) ? 0.2 : (0.08 + Math.abs(Math.sin(p.mouth)) * 0.55);
+        ctx.fillStyle = '#facc15';
+        ctx.beginPath(); ctx.moveTo(px, py); ctx.arc(px, py, s * 0.42, ang + open, ang + Math.PI * 2 - open); ctx.closePath(); ctx.fill();
+
+        if (this.duelWait) {
+          ctx.fillStyle = 'rgba(4,7,15,0.88)'; ctx.fillRect(0, 0, this.w, this.h);
+          ctx.fillStyle = '#facc15'; ctx.font = '900 26px Inter, sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText(`PLAYER 1 SCORED ${this.duel.p1Score}`, this.w * 0.5, this.h * 0.44);
+          ctx.fillStyle = '#f8fafc'; ctx.font = '700 16px Inter, sans-serif';
+          ctx.fillText("Player 2's Turn — Press OK / Click to Start!", this.w * 0.5, this.h * 0.54);
+        }
+        this.fx.draw(ctx);
+      }
+      exportState() {
+        return { opts: { mode: this.mode }, grid: this.grid, score: this.score, lives: this.lives, level: this.level, pelletsLeft: this.pelletsLeft, duel: this.duel };
+      }
+      importState(s) {
+        if (!s || !Array.isArray(s.grid)) return;
+        this.grid = s.grid; this.score = s.score || 0; this.lives = s.lives || 3;
+        this.level = s.level || 1; this.pelletsLeft = s.pelletsLeft || 100;
+        if (s.duel) this.duel = s.duel;
+        this._resetActors(); this.fin = false; this._hud();
+      }
+    }
+
     /* ==================== 8. REGISTRY & CONTROLLER ==================== */
     const GAMES = [
       { id: 'chess', title: 'CLASSIC CHESS', cat: 'board', multi: true, catLabel: 'Strategy • 1P/2P', desc: 'Full 8×8 Chess with castling, en passant, promotion, checkmate, and 4 AI difficulty tiers.', obj: 'Checkmate your opponent’s King.', ctrls: ['Click any piece to see legal moves, then click a highlighted square to move.'], rules: 'Includes Castling, En Passant, Pawn Promotion to Queen, and Stalemate.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','medium','hard','extreme'], make: (c, cb, o) => new ChessGame(c, cb, o) },
@@ -4332,7 +4675,8 @@
       { id: 'wordrush', title: '30 SECONDS / WORD RUSH', cat: 'party', multi: true, sizes: ['15', '25', '35'], formats: [{id:'nodie',label:'No Handicap'},{id:'die',label:'Classic 0-1-2 Die'}], catLabel: 'Party • 1v1 / 2v2 / 3v3', desc: 'The living-room team word race with 1,200+ unique words! Describe 5 words in 30 seconds while guessers look away.', obj: 'Be the first team to reach the target score (15, 25, or 35 points).', ctrls: ['Guessers look away from the TV! Describer clicks Start 30s Round, then taps each guessed word on screen.'], rules: 'Describe the 5 words in any order without saying the word, parts of it, "starts with", or rhymes. Optional 0-1-2 Handicap Die subtracts from round points.', modes: [{id:'2v2',label:'2v2 Family'},{id:'3v3',label:'3v3 Party'},{id:'1v1',label:'1v1 Duel'}], diffs: null, make: (c, cb, o) => new WordRushGame(c, cb, o) },
       { id: 'neondash', title: 'NEON DASH', cat: 'sports', multi: true, catLabel: 'Rhythm • 1P / 2P Duel', desc: 'Geometry Dash built for Smart TVs! 4 stages, dynamic Endless Rush with portals & biomes, Icon Kit & 2P Duel.', obj: 'Reach 100% by jumping over spikes and flying through portals—or beat your opponent’s % in 2P Duel.', ctrls: ['Press OK, Space, Up Arrow, or click anywhere to jump (or pulse-fly in Ship mode). Press Esc/Back to Pause.'], rules: 'Includes 90ms VIDAA latency rewind, 160ms input buffer, Practice checkpoints, and TV 0.9× Tempo.', modes: [{id:'1p',label:'1P Solo'},{id:'2p',label:'2P Couch Duel'}], diffs: null, make: (c, cb, o) => new NeonDashGame(c, cb, o) },
       { id: 'stack', title: 'STACK TOWER', cat: 'sports', multi: true, catLabel: 'Arcade • 1P / 2P', desc: 'Drop sliding neon blocks at the exact moment! Hit Perfect snaps for rising synth notes and block recovery.', obj: 'Build the tallest tower possible—or outlast your friend in 2P Shared Tower.', ctrls: ['Tap OK, Space, Up Arrow, or click anywhere to drop the sliding block.'], rules: 'Any overhang gets sliced off. 5 Perfects in a row widens the block back out!', modes: [{id:'1p',label:'1P Solo'},{id:'2p',label:'2P Shared Tower'}], diffs: null, make: (c, cb, o) => new StackGame(c, cb, o) },
-      { id: 'jetpack', title: 'NEON JETPACK', cat: 'sports', multi: true, catLabel: 'Arcade • 1P / 2P Duel', desc: 'Single-button Jetpack Joyride action! Dodging laser zappers, missiles & collecting coins with Shield and Magnet power-ups.', obj: 'Fly as far as possible—or beat your opponent’s distance in 2P Duel.', ctrls: ['Tap or hold OK, Space, Up Arrow, or click to thrust upward.'], rules: '180ms Tap-Pulse lets you fly smoothly with a TV remote. Watch for ! laser & missile warnings.', modes: [{id:'1p',label:'1P Solo'},{id:'2p',label:'2P Distance Duel'}], diffs: null, make: (c, cb, o) => new JetpackGame(c, cb, o) }
+      { id: 'jetpack', title: 'NEON JETPACK', cat: 'sports', multi: true, catLabel: 'Arcade • 1P / 2P Duel', desc: 'Single-button Jetpack Joyride action! Dodging laser zappers, missiles & collecting coins with Shield and Magnet power-ups.', obj: 'Fly as far as possible—or beat your opponent’s distance in 2P Duel.', ctrls: ['Tap or hold OK, Space, Up Arrow, or click to thrust upward.'], rules: '180ms Tap-Pulse lets you fly smoothly with a TV remote. Watch for ! laser & missile warnings.', modes: [{id:'1p',label:'1P Solo'},{id:'2p',label:'2P Distance Duel'}], diffs: null, make: (c, cb, o) => new JetpackGame(c, cb, o) },
+      { id: 'pacman', title: 'NEON PAC-MAN', cat: 'sports', multi: true, catLabel: 'Arcade • 1P / 2P Duel', desc: 'Classic neon maze arcade with TV D-pad trap, corner pre-turning, 4 smart ghosts & Power-Pellet combos.', obj: 'Clear every pellet in the maze while dodging the 4 ghosts—or beat your friend’s score in 2P Duel.', ctrls: ['Use TV D-Pad / Arrow keys / WASD, swipe, or click direction to steer.'], rules: 'Eat Power Pellets to turn ghosts blue (200→400→800→1600 pts). Use side warp tunnels to escape!', modes: [{id:'1p',label:'1P Solo'},{id:'2p',label:'2P High-Score Duel'}], diffs: null, make: (c, cb, o) => new PacManGame(c, cb, o) }
     ];
 
     function drawThumb(canvas, id) {
@@ -4371,6 +4715,12 @@
         ctx.fillStyle = '#38bdf8'; ctx.fillRect(80, 74, 24, 30);
         ctx.fillStyle = '#f97316'; ctx.fillRect(66, 94, 14, 14);
         ctx.strokeStyle = '#f43f5e'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(200, 48); ctx.lineTo(226, 126); ctx.stroke();
+      } else if (id === 'pacman') {
+        ctx.fillStyle = '#04070f'; ctx.fillRect(0, 0, 320, 180);
+        ctx.strokeStyle = '#2563eb'; ctx.lineWidth = 3; ctx.strokeRect(46, 26, 228, 128);
+        ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.moveTo(120, 90); ctx.arc(120, 90, 22, 0.45, Math.PI * 2 - 0.45); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#fde047'; [164, 190, 216].forEach(x => { ctx.beginPath(); ctx.arc(x, 90, 4, 0, Math.PI * 2); ctx.fill(); });
+        ctx.fillStyle = '#ef4444'; ctx.beginPath(); ctx.arc(245, 90, 14, Math.PI, 0); ctx.lineTo(259, 104); ctx.lineTo(231, 104); ctx.closePath(); ctx.fill();
       } else if (id === 'penalty') {
         ctx.fillStyle = '#064e3b'; ctx.fillRect(0, 0, 320, 180);
         ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.strokeRect(70, 28, 180, 90);
@@ -4409,6 +4759,7 @@
         if (g.id === 'ricochet') scoreTxt = `Best: ${gs.best || 0} • Played: ${gs.played || 0}`;
         else if (g.id === 'stack') scoreTxt = `Best: ${gs.best || 0} Floors • Played: ${gs.played || 0}`;
         else if (g.id === 'jetpack') scoreTxt = `Best: ${gs.best || 0}m • Played: ${gs.played || 0}`;
+        else if (g.id === 'pacman') scoreTxt = `Best: ${gs.best || 0} • Played: ${gs.played || 0}`;
         else if (g.id === 'neondash') scoreTxt = `Best: ${gs.bestPct || 0}% • ★ ${gs.stars || 0}`;
         else if (g.id === 'memory') scoreTxt = `Wins: ${gs.wins || 0}${(gs.bestMoves && gs.bestMoves < 99) ? ` • Best: ${gs.bestMoves}m` : ''}`;
         else if (g.id === 'wordrush') scoreTxt = `Wins: ${gs.wins || 0}${gs.bestScore ? ` • Best: ${gs.bestScore}` : ''}`;
@@ -4426,7 +4777,7 @@
       const totalWins = ['chess','ludo','snakes','draughts','connect4','memory','xo','hangman','wordrush'].reduce((s, k) => s + stats.games[k].wins, 0);
       const recent = stats.recentlyPlayed.map(id => GAMES.find(g => g.id === id)?.title).filter(Boolean);
       for (const item of [
-        { l: 'Total Sessions', v: String(stats.totalPlayed), s: 'Across 13 TV classics' },
+        { l: 'Total Sessions', v: String(stats.totalPlayed), s: 'Across 14 TV classics' },
         { l: 'Chess Wins', v: String(stats.games.chess.wins), s: 'Against AI engines' },
         { l: 'Total Victories', v: String(totalWins), s: 'All board & sports wins' },
         { l: 'Recently Played', v: recent[0] || 'None yet', s: recent.slice(1, 3).join(' • ') || 'Pick any game' }
@@ -4663,7 +5014,7 @@
       el('btn-hud-exit').addEventListener('click', () => {
         pendingContinue = null; saveActiveSession();
         gameState = 'home'; if (rafId) cancelAnimationFrame(rafId); activeGame = null;
-        document.body.classList.remove('in-gameplay'); el('screen-gameplay').classList.add('hidden'); renderHome();
+        document.body.classList.remove('in-gameplay', 'dpad-active'); el('screen-gameplay').classList.add('hidden'); renderHome();
       });
       el('btn-hud-pause').addEventListener('click', () => { if (gameState === 'playing') { gameState = 'paused'; if (rafId) cancelAnimationFrame(rafId); syncAudioUI(); el('modal-pause').classList.remove('hidden'); } });
       el('btn-pause-resume').addEventListener('click', () => { el('modal-pause').classList.add('hidden'); gameState = 'playing'; lastT = performance.now(); rafId = requestAnimationFrame(loop); });
@@ -4696,7 +5047,7 @@
       el('btn-hud-undo').addEventListener('click', () => { if (gameState === 'playing' && activeGame?.undo) activeGame.undo(); });
       window.addEventListener('keydown', e => { if (gameState === 'playing' && activeGame?.onKeyDown) activeGame.onKeyDown(e); }, { capture: true, passive: false });
       window.addEventListener('keyup', e => { if (gameState === 'playing' && activeGame?.onKeyUp) activeGame.onKeyUp(e); }, { capture: true, passive: false });
-      window.addEventListener('pointerup', () => { if (gameState === 'playing' && activeGame?.onPointerUp) activeGame.onPointerUp(); });
+      window.addEventListener('pointerup', e => { if (gameState === 'playing' && activeGame?.onPointerUp) { const p = coords(e); activeGame.onPointerUp(p.x, p.y); } });
       el('nd-audio-input').addEventListener('change', e => { if (activeGame?.loadCustomAudio && e.target.files?.[0]) activeGame.loadCustomAudio(e.target.files[0]); });
 
       cv.addEventListener('pointerdown', e => { AudioSys.unlock(); if (gameState === 'playing' && activeGame) { const p = coords(e); activeGame.onPointerDown?.(p.x, p.y); } });
