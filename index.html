@@ -799,6 +799,8 @@
         this.captured = { w: [], b: [] };
         this.pendingPromo = null;
         this.history = [];
+        this.posCounts = new Map();
+        this.cursor = { r: 6, c: 4 }; this.cursorActive = false;
         this.fx = createEffects();
         this._comp();
         this._hud();
@@ -809,10 +811,18 @@
       }
       resize(w, h) { this.w = w; this.h = h; this._comp(); }
       _hud() {
+        const vals = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 0 };
+        let wMat = 0, bMat = 0;
+        for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+          const pc = this.b[r][c]; if (pc) { if (pc.c === 'w') wMat += vals[pc.t]; else bMat += vals[pc.t]; }
+        }
+        const adv = wMat - bMat;
+        const advTxt = adv === 0 ? 'Even' : (adv > 0 ? `W +${adv}` : `B +${-adv}`);
         const side = this.turn === 'w' ? 'White' : (this.mode === 'ai' ? 'AI (Black)' : 'Black');
         this.cb.updateHud([
           { label: 'Turn', value: this.fin ? 'Done' : side },
           { label: 'Status', value: this.inCheck ? 'CHECK!' : (this.mode === 'ai' ? this.diff.toUpperCase() : '2P') },
+          { label: 'Mat', value: advTxt },
           { label: 'Session', value: `W${this.sessionScore.w} - B${this.sessionScore.b}` }
         ]);
       }
@@ -1136,6 +1146,7 @@
       }
       onPointerDown(x, y) {
         if (this.fin || (this.mode === 'ai' && this.turn === 'b')) return;
+        this.cursorActive = false;
         if (this.pendingPromo) {
           const opts = ['Q', 'R', 'B', 'N'];
           const pw = 240, ph = 64, px = (this.w - pw) * 0.5, py = (this.h - ph) * 0.5;
@@ -1162,6 +1173,36 @@
         } else {
           this.selected = null; this.legalForSel = [];
         }
+      }
+      onKeyDown(e) {
+        if (this.fin || (this.mode === 'ai' && this.turn === 'b')) return;
+        const k = e.key, kc = e.keyCode;
+        if (this.pendingPromo) {
+          if (k === 'Enter' || k === ' ' || kc === 13 || kc === 23) { e.preventDefault(); this.pendingPromo.promoType = 'Q'; this._execMove(this.pendingPromo, true); this.pendingPromo = null; }
+          return;
+        }
+        if (k === 'ArrowUp' || kc === 38) { e.preventDefault(); this.cursorActive = true; this.cursor.r = (this.cursor.r + 7) % 8; AudioSys.click(); }
+        else if (k === 'ArrowDown' || kc === 40) { e.preventDefault(); this.cursorActive = true; this.cursor.r = (this.cursor.r + 1) % 8; AudioSys.click(); }
+        else if (k === 'ArrowLeft' || kc === 37) { e.preventDefault(); this.cursorActive = true; this.cursor.c = (this.cursor.c + 7) % 8; AudioSys.click(); }
+        else if (k === 'ArrowRight' || kc === 39) { e.preventDefault(); this.cursorActive = true; this.cursor.c = (this.cursor.c + 1) % 8; AudioSys.click(); }
+        else if (k === 'Enter' || k === ' ' || kc === 13 || kc === 23) {
+          e.preventDefault(); this.cursorActive = true;
+          const { r, c } = this.cursor;
+          const mv = this.legalForSel.find(m => m.tr === r && m.tc === c);
+          if (mv) {
+            if (mv.prom) { this.pendingPromo = mv; AudioSys.click(); return; }
+            this._execMove(mv); return;
+          }
+          const p = this.b[r][c];
+          if (p && p.c === this.turn) {
+            this.selected = { r, c };
+            this.legalForSel = this._legalMoves(this._cloneState(), this.turn).filter(m => m.fr === r && m.fc === c);
+            AudioSys.click();
+          } else { this.selected = null; this.legalForSel = []; }
+        }
+      }
+      _posKey() {
+        return this.b.map(row => row.map(p => p ? p.c + p.t : '.').join('')).join('/') + this.turn + JSON.stringify(this.castle);
       }
       _isInsufficient() {
         const pieces = [];
@@ -1202,8 +1243,11 @@
         this.turn = this.turn === 'w' ? 'b' : 'w';
         const k = this._findKing(this.b, this.turn);
         this.inCheck = Boolean(k && this._isAttacked(this.b, k.r, k.c, this.turn === 'w' ? 'b' : 'w'));
+        const pk = this._posKey();
+        const repCount = (this.posCounts.get(pk) || 0) + 1;
+        this.posCounts.set(pk, repCount);
         const nextLegal = this._legalMoves(this._cloneState(), this.turn);
-        if (!nextLegal.length || this.halfMove >= 100 || this._isInsufficient()) {
+        if (!nextLegal.length || this.halfMove >= 100 || this._isInsufficient() || repCount >= 3) {
           this.fin = true;
           const winner = (!nextLegal.length && this.inCheck) ? (this.turn === 'w' ? 'b' : 'w') : 'draw';
           if (winner === 'w') this.sessionScore.w++; else if (winner === 'b') this.sessionScore.b++; else this.sessionScore.d++;
@@ -1274,6 +1318,29 @@
       }
       render() {
         const ctx = this.ctx; ctx.fillStyle = '#060913'; ctx.fillRect(0, 0, this.w, this.h);
+        if (this.entering) {
+          ctx.fillStyle = '#38bdf8'; ctx.font = '900 22px Inter, sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText('PLAYER 1: ENTER SECRET WORD', this.w * 0.5, 42);
+          ctx.fillStyle = '#94a3b8'; ctx.font = '600 14px Inter, sans-serif';
+          ctx.fillText('(Player 2 look away! Min 3 letters)', this.w * 0.5, 68);
+          ctx.fillStyle = '#f8fafc'; ctx.font = '900 28px Inter, sans-serif';
+          ctx.fillText(this.secretBuf ? '*'.repeat(this.secretBuf.length) : '____', this.w * 0.5, 114);
+          const del = { x: this.w * 0.5 - 155, y: 146, w: 140, h: 38 };
+          const go = { x: this.w * 0.5 + 15, y: 146, w: 140, h: 38 };
+          this.secretBtns = { del, go };
+          ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.roundRect(del.x, del.y, del.w, del.h, 10); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#f8fafc'; ctx.font = '800 14px Inter, sans-serif'; ctx.fillText('BACKSPACE', del.x + del.w * 0.5, del.y + del.h * 0.5);
+          ctx.fillStyle = this.secretBuf.length >= 3 ? '#10b981' : '#334155'; ctx.strokeStyle = this.secretBuf.length >= 3 ? '#34d399' : '#475569';
+          ctx.beginPath(); ctx.roundRect(go.x, go.y, go.w, go.h, 10); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#fff'; ctx.fillText('START GAME', go.x + go.w * 0.5, go.y + go.h * 0.5);
+          for (const k of this.keys) {
+            ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#475569'; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.roundRect(k.x, k.y, k.w, k.h, 8); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#fff'; ctx.font = '700 15px Inter, sans-serif'; ctx.fillText(k.ch, k.x + k.w * 0.5, k.y + k.h * 0.5);
+          }
+          return;
+        }
         const bw = clamp(this.w - 60, 200, 420), bx = (this.w - bw) * 0.5;
         ctx.fillStyle = '#1e293b'; ctx.beginPath(); ctx.roundRect(bx, 10, bw, 10, 5); ctx.fill();
         ctx.fillStyle = this.timeLeft <= 10 ? '#ef4444' : '#38bdf8';
@@ -1308,7 +1375,17 @@
         }
         if (this.inCheck) {
           const k = this._findKing(this.b, this.turn);
-          if (k) { ctx.fillStyle = 'rgba(239, 68, 68, 0.45)'; ctx.fillRect(br.x + k.c * br.cell, br.y + k.r * br.cell, br.cell, br.cell); }
+          if (k) {
+            const pulse = 0.35 + 0.25 * Math.sin(performance.now() * 0.01);
+            ctx.fillStyle = `rgba(239, 68, 68, ${pulse})`;
+            ctx.fillRect(br.x + k.c * br.cell, br.y + k.r * br.cell, br.cell, br.cell);
+            ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 3;
+            ctx.strokeRect(br.x + k.c * br.cell + 2, br.y + k.r * br.cell + 2, br.cell - 4, br.cell - 4);
+          }
+        }
+        if (this.cursorActive && !this.fin && !(this.mode === 'ai' && this.turn === 'b')) {
+          ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3;
+          ctx.strokeRect(br.x + this.cursor.c * br.cell + 2, br.y + this.cursor.r * br.cell + 2, br.cell - 4, br.cell - 4);
         }
         for (const m of this.legalForSel) {
           const cx = br.x + (m.tc + 0.5) * br.cell, cy = br.y + (m.tr + 0.5) * br.cell;
@@ -1363,6 +1440,7 @@
         this.playerCount = opts.playerCount || 2;
         this.mode = opts.mode || 'ai';
         this.colors = opts.colors || ['red', 'blue', 'green', 'yellow'];
+        this.autoSingle = opts.matchFormat === 'auto1';
         this.w = 800; this.h = 600;
         this.fx = createEffects();
         this._buildTrack();
@@ -1392,7 +1470,7 @@
         this.winnersOrder = [];
         this.turnIdx = 0; this.dice = 1; this.rollAnim = 0; this.consecSixes = 0; this.turnLock = 0;
         this.phase = 'roll'; // 'roll' | 'rolling' | 'move' | 'hopping' | 'skip'
-        this.hop = null; this.hoverToken = -1; this.skipTimer = 0; this.statusMsg = '';
+        this.hop = null; this.returning = []; this.hoverToken = -1; this.skipTimer = 0; this.statusMsg = '';
         this.finished = false; this.aiT = 0; this.fx.clear();
         this._comp(); this._hud();
       }
@@ -1450,6 +1528,11 @@
           this.statusMsg = `${cName} rolled ${this.dice} — No moves!`;
           this._hud(); return;
         }
+        if (this.autoSingle && !pl.isAi && mov.length === 1) {
+          this.statusMsg = `${cName} rolled ${this.dice}: Auto-moving!`;
+          this._startHop(mov[0]);
+          this._hud(); return;
+        }
         this.phase = 'move';
         this.statusMsg = `${cName} rolled ${this.dice}: Pick a glowing token`;
         if (pl.isAi) this.aiT = 0.45;
@@ -1494,8 +1577,10 @@
               for (let i = 0; i < 4; i++) {
                 const op = other.tokens[i];
                 if (op >= 0 && op <= 50 && ((this.corners[other.seat].start + op) % 52) === absIdx) {
+                  this.returning.push({ plId: other.id, idx: i, fromStep: op, t: 0, dur: clamp((op + 1) * 0.017, 0.34, 0.78) });
                   other.tokens[i] = -1; bonusReason = 'Captured opponent!';
                   this.fx.popup(pt.x, pt.y - 18, 'CAPTURE! +ROLL', '#f59e0b');
+                  this.fx.burst(pt.x, pt.y, '#f59e0b', 8, 110);
                   AudioSys.boom();
                 }
               }
@@ -1558,9 +1643,20 @@
         }
       }
       onKeyDown(e) {
-        if (this.finished || this.players[this.turnIdx].isAi || this.phase !== 'roll' || this.turnLock > 0) return;
-        const expected = String(this.turnIdx + 1);
-        if (e.key === expected || e.code === `Digit${expected}`) this._startRoll();
+        if (this.finished || this.players[this.turnIdx].isAi || this.turnLock > 0) return;
+        const k = e.key, kc = e.keyCode;
+        const isOk = (k === 'Enter' || k === ' ' || kc === 13 || kc === 23);
+        if (this.phase === 'roll') {
+          const expected = String(this.turnIdx + 1);
+          if (k === expected || e.code === `Digit${expected}` || isOk) {
+            if (isOk) e.preventDefault();
+            this._startRoll();
+          }
+        } else if (this.phase === 'move' && isOk) {
+          e.preventDefault();
+          const mov = this._movable(this.players[this.turnIdx], this.dice);
+          if (mov.length === 1) this._startHop(mov[0]);
+        }
       }
       onPointerDown(x, y) {
         if (this.finished || this.players[this.turnIdx].isAi || this.phase === 'rolling' || this.phase === 'hopping' || this.phase === 'skip') return;
@@ -1587,6 +1683,10 @@
       }
       update(dt) {
         this.fx.update(dt);
+        for (let i = this.returning.length - 1; i >= 0; i--) {
+          this.returning[i].t += dt;
+          if (this.returning[i].t >= this.returning[i].dur) this.returning.splice(i, 1);
+        }
         if (this.phase === 'rolling') {
           this.rollAnim -= dt; this.dice = 1 + Math.floor(Math.random() * 6);
           if (this.rollAnim <= 0) this._finishRoll();
@@ -1618,96 +1718,237 @@
           if (this.aiT <= 0) {
             if (this.phase === 'roll') this._startRoll();
             else if (this.phase === 'move') {
-              const mov = this._movable(this.players[this.turnIdx], this.dice);
-              if (mov.length) this._startHop(mov[Math.floor(Math.random() * mov.length)]);
+              const pl = this.players[this.turnIdx], mov = this._movable(pl, this.dice);
+              if (mov.length) {
+                let bestIdx = mov[0], bestScore = -999;
+                for (const i of mov) {
+                  const cur = pl.tokens[i], nxt = cur === -1 ? 0 : cur + this.dice;
+                  let sc = nxt * 0.4;
+                  if (cur === -1) sc += 45;
+                  if (nxt === 56) sc += 90;
+                  if (nxt >= 0 && nxt <= 50) {
+                    const abs = (this.corners[pl.seat].start + nxt) % 52;
+                    if (this.safe.has(abs)) sc += 28;
+                    else {
+                      for (const o of this.players) {
+                        if (o.id === pl.id) continue;
+                        if (o.tokens.some(op => op >= 0 && op <= 50 && ((this.corners[o.seat].start + op) % 52) === abs)) sc += 80;
+                      }
+                    }
+                  }
+                  sc += Math.random() * 4;
+                  if (sc > bestScore) { bestScore = sc; bestIdx = i; }
+                }
+                this._startHop(bestIdx);
+              }
             }
           }
         }
       }
       render() {
-        const ctx = this.ctx; ctx.fillStyle = '#0b1120'; ctx.fillRect(0, 0, this.w, this.h);
-        const br = this.br; ctx.fillStyle = '#f1f5f9'; ctx.fillRect(br.x, br.y, br.s, br.s);
-        for (const pl of this.players) {
-          const corner = this.corners[pl.seat], col = PLAYER_COLORS[pl.colorKey];
-          const bx = br.x + corner.base[1] * br.cell, by = br.y + corner.base[0] * br.cell, bs = br.cell * 6;
-          ctx.fillStyle = col.hex; ctx.fillRect(bx, by, bs, bs);
-          ctx.fillStyle = '#f8fafc'; ctx.fillRect(bx + 0.8 * br.cell, by + 0.8 * br.cell, br.cell * 4.4, br.cell * 4.4);
-          if (pl.finished) {
+        const ctx = this.ctx;
+        ctx.fillStyle = '#070b14'; ctx.fillRect(0, 0, this.w, this.h);
+        const br = this.br, cs = br.cell, curPl = this.players[this.turnIdx];
+
+        // Outer polished board frame
+        ctx.fillStyle = '#1e293b';
+        ctx.strokeStyle = '#334155'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.roundRect(br.x - 10, br.y - 10, br.s + 20, br.s + 20, 18); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath(); ctx.roundRect(br.x, br.y, br.s, br.s, 10); ctx.fill();
+
+        // Corner bases (4-socket polished yards)
+        const seatCol = (seat) => {
+          const p = this.players.find(x => x.seat === seat);
+          return p ? PLAYER_COLORS[p.colorKey] : { hex: '#64748b', light: '#cbd5e1', dark: '#334155', name: '' };
+        };
+        for (let s = 0; s < 4; s++) {
+          const pl = this.players.find(x => x.seat === s);
+          const col = seatCol(s);
+          const corner = this.corners[s];
+          const bx = br.x + corner.base[1] * cs, by = br.y + corner.base[0] * cs, bs = cs * 6;
+          ctx.fillStyle = col.hex;
+          ctx.beginPath(); ctx.roundRect(bx + 1, by + 1, bs - 2, bs - 2, 10); ctx.fill();
+          if (pl && pl.id === curPl.id && !this.finished) {
+            ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3;
+            ctx.beginPath(); ctx.roundRect(bx + 2, by + 2, bs - 4, bs - 4, 10); ctx.stroke();
+          }
+          // Inner white yard
+          const pad = cs * 0.78;
+          ctx.fillStyle = '#f8fafc';
+          ctx.strokeStyle = col.dark; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.roundRect(bx + pad, by + pad, bs - pad * 2, bs - pad * 2, cs * 0.55); ctx.fill(); ctx.stroke();
+
+          // 4 circular token sockets
+          for (let i = 0; i < 4; i++) {
+            const sx = br.x + (corner.base[1] + 1.5 + (i % 2) * 3) * cs;
+            const sy = br.y + (corner.base[0] + 1.5 + Math.floor(i / 2) * 3) * cs;
+            ctx.fillStyle = col.light;
+            ctx.strokeStyle = col.hex; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(sx, sy, cs * 0.52, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          }
+
+          if (pl && pl.finished) {
             const rank = this.winnersOrder.indexOf(pl.id);
             if (rank >= 0) {
               const medals = ['#facc15', '#cbd5e1', '#d97706'];
               const labels = ['1ST', '2ND', '3RD'];
               const cx = bx + bs * 0.5, cy = by + bs * 0.5;
-              ctx.fillStyle = 'rgba(15,23,42,0.82)';
-              ctx.fillRect(bx + 0.8 * br.cell, by + 0.8 * br.cell, br.cell * 4.4, br.cell * 4.4);
+              ctx.fillStyle = 'rgba(15,23,42,0.84)';
+              ctx.beginPath(); ctx.roundRect(bx + pad, by + pad, bs - pad * 2, bs - pad * 2, cs * 0.55); ctx.fill();
               ctx.fillStyle = medals[rank] || '#38bdf8';
               ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 3;
-              ctx.beginPath(); ctx.arc(cx, cy, br.cell * 1.15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-              ctx.fillStyle = '#0f172a'; ctx.font = `900 ${Math.round(br.cell * 0.78)}px Inter, sans-serif`;
+              ctx.beginPath(); ctx.arc(cx, cy, cs * 1.15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+              ctx.fillStyle = '#0f172a'; ctx.font = `900 ${Math.round(cs * 0.78)}px Inter, sans-serif`;
               ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
               ctx.fillText(labels[rank] || `${rank + 1}TH`, cx, cy + 1);
             }
           }
         }
-        const usedSeats = new Set(this.players.map(p => p.seat));
-        for (let s = 0; s < 4; s++) if (!usedSeats.has(s)) { const b = this.corners[s].base; ctx.fillStyle = '#94a3b8'; ctx.fillRect(br.x + b[1] * br.cell, br.y + b[0] * br.cell, br.cell * 6, br.cell * 6); }
-        ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1;
+
+        // Outer track squares
+        ctx.lineWidth = 1;
         this.outer.forEach(([r, c], idx) => {
-          let fill = '#f8fafc';
-          for (const pl of this.players) if (this.corners[pl.seat].start === idx) fill = PLAYER_COLORS[pl.colorKey].light;
-          if (this.stars.has(idx)) fill = '#e2e8f0';
-          ctx.fillStyle = fill; ctx.fillRect(br.x + c * br.cell, br.y + r * br.cell, br.cell, br.cell); ctx.strokeRect(br.x + c * br.cell, br.y + r * br.cell, br.cell, br.cell);
+          let fill = '#ffffff';
+          for (const pl of this.players) {
+            if (this.corners[pl.seat].start === idx) fill = PLAYER_COLORS[pl.colorKey].hex;
+          }
+          if (this.stars.has(idx)) fill = '#f1f5f9';
+          const x = br.x + c * cs, y = br.y + r * cs;
+          ctx.fillStyle = fill; ctx.fillRect(x, y, cs, cs);
+          ctx.strokeStyle = '#94a3b8'; ctx.strokeRect(x, y, cs, cs);
           if (this.safe.has(idx)) {
-            ctx.fillStyle = '#475569'; ctx.font = `700 ${Math.round(br.cell * 0.55)}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-            ctx.fillText('★', br.x + (c + 0.5) * br.cell, br.y + (r + 0.54) * br.cell);
+            const isStart = this.players.some(pl => this.corners[pl.seat].start === idx);
+            ctx.fillStyle = isStart ? '#ffffff' : '#64748b';
+            ctx.font = `700 ${Math.round(cs * 0.56)}px Inter, sans-serif`;
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText('★', x + cs * 0.5, y + cs * 0.54);
           }
         });
+
+        // Colored home columns
         for (const pl of this.players) {
           const col = PLAYER_COLORS[pl.colorKey];
-          for (const [r, c] of this.corners[pl.seat].home) {
-            ctx.fillStyle = col.light; ctx.fillRect(br.x + c * br.cell, br.y + r * br.cell, br.cell, br.cell); ctx.strokeRect(br.x + c * br.cell, br.y + r * br.cell, br.cell, br.cell);
+          for (let h = 0; h < 5; h++) {
+            const [r, c] = this.corners[pl.seat].home[h];
+            const x = br.x + c * cs, y = br.y + r * cs;
+            ctx.fillStyle = col.hex; ctx.fillRect(x, y, cs, cs);
+            ctx.strokeStyle = 'rgba(15,23,42,0.35)'; ctx.strokeRect(x, y, cs, cs);
           }
         }
-        ctx.fillStyle = '#1e293b'; ctx.fillRect(br.x + 6 * br.cell, br.y + 6 * br.cell, br.cell * 3, br.cell * 3);
+
+        // Classic 4-triangle Center Home Star
+        const hx = br.x + 6 * cs, hy = br.y + 6 * cs, hs = cs * 3, cx = hx + hs * 0.5, cy = hy + hs * 0.5;
+        const tris = [
+          { seat: 0, pts: [[hx, hy], [cx, cy], [hx, hy + hs]] },         // Left (Seat 0)
+          { seat: 1, pts: [[hx, hy], [hx + hs, hy], [cx, cy]] },         // Top (Seat 1)
+          { seat: 2, pts: [[hx + hs, hy], [hx + hs, hy + hs], [cx, cy]] }, // Right (Seat 2)
+          { seat: 3, pts: [[hx, hy + hs], [cx, cy], [hx + hs, hy + hs]] }  // Bottom (Seat 3)
+        ];
+        for (const t of tris) {
+          const col = seatCol(t.seat);
+          ctx.fillStyle = col.hex;
+          ctx.beginPath(); ctx.moveTo(t.pts[0][0], t.pts[0][1]); ctx.lineTo(t.pts[1][0], t.pts[1][1]); ctx.lineTo(t.pts[2][0], t.pts[2][1]); ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.5; ctx.stroke();
+        }
+        ctx.fillStyle = '#f8fafc'; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(cx, cy, cs * 0.42, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#f59e0b'; ctx.font = `900 ${Math.round(cs * 0.48)}px Inter, sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('★', cx, cy + 1);
 
         // Destination Preview when hovering a glowing token
-        const curPl = this.players[this.turnIdx];
         if (this.phase === 'move' && this.hoverToken >= 0) {
           const curStep = curPl.tokens[this.hoverToken];
           const destStep = curStep === -1 ? 0 : curStep + this.dice;
           const destPt = this._stepScreenPos(curPl, this.hoverToken, destStep);
-          ctx.strokeStyle = '#0f172a'; ctx.fillStyle = 'rgba(56, 189, 248, 0.45)'; ctx.lineWidth = 3;
-          ctx.beginPath(); ctx.arc(destPt.x, destPt.y, br.cell * 0.44, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.strokeStyle = '#0f172a'; ctx.fillStyle = 'rgba(56, 189, 248, 0.48)'; ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.arc(destPt.x, destPt.y, cs * 0.44, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         }
 
-        // Tokens (glow ONLY when phase === 'move')
+        // Compute stack offsets for stationary tokens sharing a square
+        const stackMap = new Map();
+        for (const pl of this.players) {
+          for (let i = 0; i < 4; i++) {
+            const st = pl.tokens[i];
+            if (st < 0 || (this.hop && this.hop.pl.id === pl.id && this.hop.idx === i)) continue;
+            const key = st >= 51 ? `h${pl.seat}_${st}` : `o${(this.corners[pl.seat].start + st) % 52}`;
+            if (!stackMap.has(key)) stackMap.set(key, []);
+            stackMap.get(key).push({ pid: pl.id, i });
+          }
+        }
+
+        // Draw 3D glossy tokens (glow ONLY when phase === 'move')
         const mov = this.phase === 'move' ? this._movable(curPl, this.dice) : [];
         const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.01);
         for (const pl of this.players) {
           const col = PLAYER_COLORS[pl.colorKey];
           for (let i = 0; i < 4; i++) {
-            let pt = this._stepScreenPos(pl, i, pl.tokens[i]), bounceScale = 1, liftY = 0;
-            if (this.hop && this.hop.pl.id === pl.id && this.hop.idx === i) {
+            let pt = this._stepScreenPos(pl, i, pl.tokens[i]), bounceScale = 1, liftY = 0, stackScale = 1;
+            const ret = this.returning.find(r => r.plId === pl.id && r.idx === i);
+            const isHopping = this.hop && this.hop.pl.id === pl.id && this.hop.idx === i;
+            if (ret) {
+              const u = clamp(ret.t / ret.dur, 0, 1);
+              if (u < 0.82 && ret.fromStep > 0) {
+                const tu = u / 0.82;
+                const stepF = ret.fromStep * (1 - tu);
+                const sA = Math.ceil(stepF), sB = Math.max(0, Math.floor(stepF));
+                const frac = sA === sB ? 0 : (sA - stepF);
+                const a = this._stepScreenPos(pl, i, sA), b = this._stepScreenPos(pl, i, sB);
+                pt = { x: a.x + (b.x - a.x) * frac, y: a.y + (b.y - a.y) * frac };
+                liftY = -Math.abs(Math.sin(stepF * Math.PI)) * cs * 0.14;
+              } else {
+                const bu = ret.fromStep > 0 ? (u - 0.82) / 0.18 : u;
+                const a = this._stepScreenPos(pl, i, 0), b = this._stepScreenPos(pl, i, -1);
+                pt = { x: a.x + (b.x - a.x) * bu, y: a.y + (b.y - a.y) * bu };
+                liftY = -Math.sin(bu * Math.PI) * cs * 0.45;
+              }
+            } else if (isHopping) {
               const u = clamp(this.hop.t / this.hop.dur, 0, 1);
               const a = this._stepScreenPos(pl, i, this.hop.fromStep), b = this._stepScreenPos(pl, i, this.hop.toStep);
               const arc = Math.sin(u * Math.PI);
               pt = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
-              liftY = -arc * br.cell * 0.48;
+              liftY = -arc * cs * 0.48;
               bounceScale = 1 + arc * 0.28;
+            } else if (pl.tokens[i] >= 0) {
+              const st = pl.tokens[i];
+              const key = st >= 51 ? `h${pl.seat}_${st}` : `o${(this.corners[pl.seat].start + st) % 52}`;
+              const grp = stackMap.get(key);
+              if (grp && grp.length > 1) {
+                const idxInGrp = grp.findIndex(x => x.pid === pl.id && x.i === i);
+                const ang = (idxInGrp / grp.length) * Math.PI * 2;
+                const off = cs * 0.17;
+                pt = { x: pt.x + Math.cos(ang) * off, y: pt.y + Math.sin(ang) * off };
+                stackScale = 0.78;
+              }
             }
+            const r = cs * 0.36 * bounceScale * stackScale;
             if (this.phase === 'move' && pl.id === curPl.id && mov.includes(i)) {
               ctx.save();
-              ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3 + pulse * 2.5;
-              ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 4.5 + pulse * 2.5;
-              ctx.beginPath(); ctx.arc(px, py, tokR + 4 + pulse * 2, 0, Math.PI * 2); ctx.stroke();
-              ctx.beginPath(); ctx.arc(pt.x, pt.y, br.cell * (0.44 + pulse * 0.08), 0, Math.PI * 2); ctx.stroke();
+              ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 4.5 + pulse * 2;
+              ctx.beginPath(); ctx.arc(pt.x, pt.y, r + 5 + pulse * 2.5, 0, Math.PI * 2); ctx.stroke();
+              ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 2;
+              ctx.beginPath(); ctx.arc(pt.x, pt.y, r + 3, 0, Math.PI * 2); ctx.stroke();
               ctx.restore();
             }
-            ctx.fillStyle = col.hex; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 2.5;
-            ctx.beginPath(); ctx.arc(pt.x, pt.y + liftY, br.cell * 0.36 * bounceScale, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            // Shadow
+            ctx.fillStyle = 'rgba(15,23,42,0.34)';
+            ctx.beginPath(); ctx.ellipse(pt.x + 1.5, pt.y + 3, r * 0.96, r * 0.85, 0, 0, Math.PI * 2); ctx.fill();
+            // 3D Pawn Body
+            const grad = ctx.createRadialGradient(pt.x - r * 0.3, pt.y + liftY - r * 0.32, r * 0.08, pt.x, pt.y + liftY, r);
+            grad.addColorStop(0, col.light);
+            grad.addColorStop(0.5, col.hex);
+            grad.addColorStop(1, col.dark);
+            ctx.fillStyle = grad; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(pt.x, pt.y + liftY, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            // Inner crisp cap ring
+            ctx.strokeStyle = 'rgba(255,255,255,0.68)'; ctx.lineWidth = 1.6;
+            ctx.beginPath(); ctx.arc(pt.x, pt.y + liftY, r * 0.56, 0, Math.PI * 2); ctx.stroke();
           }
         }
-        // Draw the single dice in the active player's corner!
+
+        // Draw the single dice in the active player's corner
         const db = this._seatDicePos(curPl.seat);
         const curCol = PLAYER_COLORS[curPl.colorKey];
         if (this.phase === 'roll') {
@@ -1719,7 +1960,7 @@
         }
         drawDice(ctx, db.x, db.y, db.size, this.dice, this.phase === 'rolling', curCol.hex);
         ctx.fillStyle = '#f8fafc'; ctx.font = '800 15px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(this.statusMsg || (this.phase === 'rolling' ? 'Rolling...' : `${curCol.name}: Click Dice or Base to Roll`), this.w * 0.5, 22);
+        ctx.fillText(this.statusMsg || (this.phase === 'rolling' ? 'Rolling...' : `${curCol.name}: Click Dice, Base, or Press OK`), this.w * 0.5, 22);
         this.fx.draw(ctx);
       }
       exportState() {
@@ -1738,7 +1979,7 @@
         this.dice = s.dice || 1;
         this.phase = s.phase === 'move' ? 'move' : 'roll';
         this.consecSixes = s.consecSixes || 0;
-        this.hop = null; this.finished = false; this.turnLock = 0.3;
+        this.hop = null; this.returning = []; this.finished = false; this.turnLock = 0; this.aiT = this.players[this.turnIdx]?.isAi ? 0.45 : 0;
         this._hud();
       }
     }
@@ -1762,7 +2003,7 @@
         }));
         this.winnersOrder = [];
         this.turnIdx = 0; this.dice = 1; this.phase = 'roll'; this.rollAnim = 0; this.skipTimer = 0; this.statusMsg = '';
-        this.hop = null; this.slide = null; this.fin = false; this.aiT = 0; this.fx.clear();
+        this.hop = null; this.slide = null; this.returning = []; this.fin = false; this.aiT = 0; this.fx.clear();
         this._comp(); this._hud();
       }
       _comp() {
@@ -1787,6 +2028,11 @@
       }
       onPointerDown() {
         if (!this.fin && !this.players[this.turnIdx].isAi && this.phase === 'roll') this._startRoll();
+      }
+      onKeyDown(e) {
+        if (this.fin || this.players[this.turnIdx].isAi || this.phase !== 'roll') return;
+        const k = e.key, kc = e.keyCode;
+        if (k === 'Enter' || k === ' ' || kc === 13 || kc === 23) { e.preventDefault(); this._startRoll(); }
       }
       _startRoll() {
         this.phase = 'rolling'; this.rollAnim = 0.45; this.targetDice = 1 + Math.floor(Math.random() * 6);
@@ -1837,13 +2083,17 @@
         this._finishTurn(cur);
       }
       _finishTurn(cur) {
-        // Knock out any opponent sharing the same square!
+        let knockedOut = false;
         if (cur.pos > 0 && cur.pos < 100) {
           for (const other of this.players) {
             if (other.id !== cur.id && other.pos === cur.pos) {
+              knockedOut = true;
+              const fromSq = other.pos;
+              this.returning.push({ plId: other.id, fromSq, toSq: 0, t: 0, dur: clamp(fromSq * 0.013, 0.35, 1.05) });
               other.pos = 0;
               const pt = this._sqCenter(cur.pos);
-              this.fx.popup(pt.x, pt.y - 18, 'KNOCKOUT!', '#f59e0b');
+              this.fx.popup(pt.x, pt.y - 18, 'KNOCKOUT! +ROLL', '#f59e0b');
+              this.fx.burst(pt.x, pt.y, '#f59e0b', 9, 115);
               AudioSys.boom();
             }
           }
@@ -1879,9 +2129,9 @@
             this._hud(); return;
           }
         }
-        if (this.dice === 6) {
+        if (this.dice === 6 || knockedOut) {
           this.phase = 'roll';
-          this.statusMsg = `${PLAYER_COLORS[cur.colorKey].name} rolled 6 — Roll again!`;
+          this.statusMsg = `${PLAYER_COLORS[cur.colorKey].name} ${knockedOut ? 'knocked out an opponent' : 'rolled 6'} — Roll again!`;
           if (this.players[this.turnIdx].isAi) this.aiT = 0.5;
           this._hud();
         } else {
@@ -1899,6 +2149,10 @@
       }
       update(dt) {
         this.fx.update(dt);
+        for (let i = this.returning.length - 1; i >= 0; i--) {
+          this.returning[i].t += dt;
+          if (this.returning[i].t >= this.returning[i].dur) this.returning.splice(i, 1);
+        }
         if (this.phase === 'rolling') {
           this.rollAnim -= dt; this.dice = 1 + Math.floor(Math.random() * 6);
           if (this.rollAnim <= 0) this._finishRoll();
@@ -1937,28 +2191,61 @@
         }
       }
       _drawLadder(ctx, a, b) {
-        const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, nx = (-dy / len) * 6, ny = (dx / len) * 6;
-        ctx.strokeStyle = '#d97706'; ctx.lineWidth = 3;
+        const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, nx = (-dy / len) * 7, ny = (dx / len) * 7;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(15,23,42,0.4)'; ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.moveTo(a.x + nx + 2, a.y + ny + 2); ctx.lineTo(b.x + nx + 2, b.y + ny + 2); ctx.moveTo(a.x - nx + 2, a.y - ny + 2); ctx.lineTo(b.x - nx + 2, b.y - ny + 2); ctx.stroke();
+        ctx.strokeStyle = '#b45309'; ctx.lineWidth = 4;
         ctx.beginPath(); ctx.moveTo(a.x + nx, a.y + ny); ctx.lineTo(b.x + nx, b.y + ny); ctx.moveTo(a.x - nx, a.y - ny); ctx.lineTo(b.x - nx, b.y - ny); ctx.stroke();
-        const steps = Math.max(3, Math.floor(len / 18)); ctx.lineWidth = 2;
+        const steps = Math.max(3, Math.floor(len / 16));
+        ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 2.6;
         for (let i = 1; i < steps; i++) { const t = i / steps, rx = a.x + dx * t, ry = a.y + dy * t; ctx.beginPath(); ctx.moveTo(rx + nx, ry + ny); ctx.lineTo(rx - nx, ry - ny); ctx.stroke(); }
+        ctx.restore();
       }
       _drawSnake(ctx, a, b) {
-        const mx = (a.x + b.x) * 0.5 + 22, my = (a.y + b.y) * 0.5 - 12;
-        ctx.strokeStyle = '#16a34a'; ctx.lineWidth = 6; ctx.lineCap = 'round';
-        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(mx, my, b.x, b.y); ctx.stroke();
-        ctx.fillStyle = '#dc2626'; ctx.beginPath(); ctx.arc(a.x, a.y, 6, 0, Math.PI * 2); ctx.fill();
+        const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+        const nx = (-dy / len) * 24, ny = (dx / len) * 24;
+        const c1x = a.x + dx * 0.33 + nx, c1y = a.y + dy * 0.33 + ny;
+        const c2x = a.x + dx * 0.66 - nx, c2y = a.y + dy * 0.66 - ny;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = '#064e3b'; ctx.lineWidth = 10;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.bezierCurveTo(c1x, c1y, c2x, c2y, b.x, b.y); ctx.stroke();
+        ctx.strokeStyle = '#10b981'; ctx.lineWidth = 6.5;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.bezierCurveTo(c1x, c1y, c2x, c2y, b.x, b.y); ctx.stroke();
+        ctx.strokeStyle = '#a7f3d0'; ctx.lineWidth = 2; ctx.setLineDash([4, 8]);
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.bezierCurveTo(c1x, c1y, c2x, c2y, b.x, b.y); ctx.stroke();
+        ctx.setLineDash([]);
+        // Snake head with eyes
+        ctx.fillStyle = '#059669'; ctx.strokeStyle = '#064e3b'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(a.x, a.y, 7.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.arc(a.x - 2.5, a.y - 2, 2, 0, Math.PI * 2); ctx.arc(a.x + 2.5, a.y - 2, 2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath(); ctx.arc(a.x - 2.5, a.y - 2, 1, 0, Math.PI * 2); ctx.arc(a.x + 2.5, a.y - 2, 1, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
       }
       render() {
-        const ctx = this.ctx; ctx.fillStyle = '#0b1120'; ctx.fillRect(0, 0, this.w, this.h);
+        const ctx = this.ctx; ctx.fillStyle = '#070b14'; ctx.fillRect(0, 0, this.w, this.h);
         const br = this.br;
+        // Dark slate board frame
+        ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#334155'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.roundRect(br.x - 8, br.y - 8, br.s + 16, br.s + 16, 14); ctx.fill(); ctx.stroke();
+
         for (let n = 1; n <= 100; n++) {
           const pt = this._sqCenter(n);
-          ctx.fillStyle = n % 2 === 0 ? '#e2e8f0' : '#cbd5e1';
+          const row = Math.floor((n - 1) / 10);
+          let fill = (n + row) % 2 === 0 ? '#f8fafc' : '#dbeafe';
+          if (n === 1) fill = '#bbf7d0';
+          else if (n === 100) fill = '#fef08a';
+          ctx.fillStyle = fill;
           ctx.fillRect(pt.x - br.cell * 0.5, pt.y - br.cell * 0.5, br.cell, br.cell);
           ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1; ctx.strokeRect(pt.x - br.cell * 0.5, pt.y - br.cell * 0.5, br.cell, br.cell);
-          ctx.fillStyle = '#0f172a'; ctx.font = '800 12px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-          ctx.fillText(String(n), pt.x, pt.y);
+          ctx.fillStyle = n === 100 ? '#854d0e' : '#334155';
+          ctx.font = `800 ${Math.max(10, Math.round(br.cell * 0.28))}px Inter, sans-serif`;
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(n === 100 ? '★100' : String(n), pt.x, pt.y);
         }
         for (const [from, to] of Object.entries(this.jumps)) {
           const a = this._sqCenter(Number(from)), b = this._sqCenter(to);
@@ -1967,7 +2254,17 @@
         const offsets = [[-6,-6],[6,-6],[-6,6],[6,6]];
         this.players.forEach((pl, i) => {
           let pt = this._sqCenter(pl.pos, pl.id), off = pl.pos === 0 ? [0,0] : offsets[i], scale = 1, liftY = 0;
-          if (this.hop && this.hop.pl.id === pl.id) {
+          const ret = this.returning.find(r => r.plId === pl.id);
+          if (ret) {
+            const u = clamp(ret.t / ret.dur, 0, 1);
+            const posF = ret.fromSq * (1 - u);
+            const sqA = Math.min(100, Math.ceil(posF)), sqB = Math.max(0, Math.floor(posF));
+            const frac = sqA === sqB ? 0 : (sqA - posF);
+            const a = this._sqCenter(sqA, pl.id), b = this._sqCenter(sqB, pl.id);
+            pt = { x: a.x + (b.x - a.x) * frac, y: a.y + (b.y - a.y) * frac };
+            liftY = -Math.abs(Math.sin(posF * Math.PI)) * br.cell * 0.14;
+            off = [0, 0];
+          } else if (this.hop && this.hop.pl.id === pl.id) {
             const u = clamp(this.hop.t / this.hop.dur, 0, 1), a = this._sqCenter(this.hop.fromSq), b = this._sqCenter(this.hop.toSq), arc = Math.sin(u * Math.PI);
             pt = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
             liftY = -arc * br.cell * 0.45; scale = 1 + arc * 0.25;
@@ -1975,13 +2272,21 @@
             const u = clamp(this.slide.t / this.slide.dur, 0, 1), a = this._sqCenter(this.slide.fromSq), b = this._sqCenter(this.slide.toSq);
             pt = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
           }
-          ctx.fillStyle = PLAYER_COLORS[pl.colorKey].hex; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 2;
-          ctx.beginPath(); ctx.arc(pt.x + off[0], pt.y + off[1] + liftY, br.cell * 0.25 * scale, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          const col = PLAYER_COLORS[pl.colorKey];
+          const px = pt.x + off[0], py = pt.y + off[1], r = br.cell * 0.27 * scale;
+          ctx.fillStyle = 'rgba(15,23,42,0.34)';
+          ctx.beginPath(); ctx.ellipse(px + 1, py + 2.5, r * 0.95, r * 0.82, 0, 0, Math.PI * 2); ctx.fill();
+          const grad = ctx.createRadialGradient(px - r * 0.3, py + liftY - r * 0.3, r * 0.08, px, py + liftY, r);
+          grad.addColorStop(0, col.light); grad.addColorStop(0.5, col.hex); grad.addColorStop(1, col.dark);
+          ctx.fillStyle = grad; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(px, py + liftY, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 1.4;
+          ctx.beginPath(); ctx.arc(px, py + liftY, r * 0.55, 0, Math.PI * 2); ctx.stroke();
         });
         const cur = this.players[this.turnIdx], db = this.diceBox;
         drawDice(ctx, db.x, db.y, db.size, this.dice, this.phase === 'rolling', PLAYER_COLORS[cur.colorKey].hex);
         ctx.fillStyle = '#f8fafc'; ctx.font = '800 15px Inter, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        ctx.fillText(this.statusMsg || (this.phase === 'rolling' ? 'Rolling...' : `${PLAYER_COLORS[cur.colorKey].name}: Click to Roll`), db.x + db.size * 0.75, db.y);
+        ctx.fillText(this.statusMsg || (this.phase === 'rolling' ? 'Rolling...' : `${PLAYER_COLORS[cur.colorKey].name}: Click or Press OK to Roll`), db.x + db.size * 0.75, db.y);
         this.fx.draw(ctx);
       }
       exportState() {
@@ -1997,7 +2302,7 @@
         this.winnersOrder = Array.isArray(s.winnersOrder) ? [...s.winnersOrder] : [];
         this.turnIdx = clamp(s.turnIdx || 0, 0, this.players.length - 1);
         this.dice = s.dice || 1;
-        this.phase = 'roll'; this.hop = null; this.slide = null; this.fin = false;
+        this.phase = 'roll'; this.hop = null; this.slide = null; this.returning = []; this.fin = false;
         this._hud();
       }
     }
@@ -2008,6 +2313,7 @@
         this.ctx = ctx; this.cb = cb;
         this.mode = opts.mode || 'ai';
         this.diff = opts.difficulty || 'normal';
+        this.mandatory = opts.matchFormat === 'mandatory';
         this.sessionScore = { p1: 0, p2: 0 };
         this.w = 800; this.h = 600;
         this.reset();
@@ -2019,7 +2325,7 @@
           else if (r > 4) this.board[r][c] = { owner: 1, king: false };
         }
         this.turn = 1; this.selected = null; this.chain = null; this.validMoves = [];
-        this.finished = false; this.aiTimer = 0; this.aiChainQueue = [];
+        this.finished = false; this.aiTimer = 0; this.aiChainQueue = []; this.cursor = { r: 5, c: 2 }; this.cursorActive = false;
         this._computeBoard(); this._refresh(); this._syncHud();
       }
       _computeBoard() { const s = clamp(Math.min(this.w - 36, this.h - 36) * 0.88, 230, 510); this.br = { x: (this.w - s) * 0.5, y: (this.h - s) * 0.5, s, cell: s / 8 }; }
@@ -2050,12 +2356,14 @@
         return { j, s };
       }
       _allMoves(b, owner, only) {
-        let all = [];
+        let jumps = [], slides = [];
         for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
           if (only && (only.r !== r || only.c !== c)) continue;
-          if (b[r][c] && b[r][c].owner === owner) { const m = this._movesFor(b, r, c); all = all.concat(only ? m.j : m.j.concat(m.s)); }
+          if (b[r][c] && b[r][c].owner === owner) { const m = this._movesFor(b, r, c); jumps = jumps.concat(m.j); if (!only) slides = slides.concat(m.s); }
         }
-        return all;
+        if (only) return jumps;
+        if (this.mandatory && jumps.length) return jumps;
+        return jumps.concat(slides);
       }
       _cloneBoard(b) {
         return b.map(row => row.map(p => p ? { owner: p.owner, king: p.king } : null));
@@ -2179,11 +2487,27 @@
       }
       onPointerDown(x, y) {
         if (this.finished || (this.mode === 'ai' && this.turn === 2)) return;
+        this.cursorActive = false;
         const c = Math.floor((x - this.br.x) / this.br.cell), r = Math.floor((y - this.br.y) / this.br.cell);
         if (r < 0 || r >= 8 || c < 0 || c >= 8) return;
         const mv = this.validMoves.find(m => m.tr === r && m.tc === c);
         if (mv) { this._exec(mv); return; }
         if (!this.chain && this.allMoves.some(m => m.fr === r && m.fc === c)) { this.selected = { r, c }; this._refresh(); AudioSys.click(); }
+      }
+      onKeyDown(e) {
+        if (this.finished || (this.mode === 'ai' && this.turn === 2)) return;
+        const k = e.key, kc = e.keyCode;
+        if (k === 'ArrowUp' || kc === 38) { e.preventDefault(); this.cursorActive = true; this.cursor.r = (this.cursor.r + 7) % 8; AudioSys.click(); }
+        else if (k === 'ArrowDown' || kc === 40) { e.preventDefault(); this.cursorActive = true; this.cursor.r = (this.cursor.r + 1) % 8; AudioSys.click(); }
+        else if (k === 'ArrowLeft' || kc === 37) { e.preventDefault(); this.cursorActive = true; this.cursor.c = (this.cursor.c + 7) % 8; AudioSys.click(); }
+        else if (k === 'ArrowRight' || kc === 39) { e.preventDefault(); this.cursorActive = true; this.cursor.c = (this.cursor.c + 1) % 8; AudioSys.click(); }
+        else if (k === 'Enter' || k === ' ' || kc === 13 || kc === 23) {
+          e.preventDefault(); this.cursorActive = true;
+          const { r, c } = this.cursor;
+          const mv = this.validMoves.find(m => m.tr === r && m.tc === c);
+          if (mv) { this._exec(mv); return; }
+          if (!this.chain && this.allMoves.some(m => m.fr === r && m.fc === c)) { this.selected = { r, c }; this._refresh(); AudioSys.click(); }
+        }
       }
       _exec(m) {
         const p = this.board[m.fr][m.fc];
@@ -2241,6 +2565,7 @@
           ctx.fillRect(br.x + c * br.cell, br.y + r * br.cell, br.cell, br.cell);
         }
         if (this.selected) { ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 3.5; ctx.strokeRect(br.x + this.selected.c * br.cell + 2, br.y + this.selected.r * br.cell + 2, br.cell - 4, br.cell - 4); }
+        if (this.cursorActive && !this.finished && !(this.mode === 'ai' && this.turn === 2)) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3; ctx.strokeRect(br.x + this.cursor.c * br.cell + 2, br.y + this.cursor.r * br.cell + 2, br.cell - 4, br.cell - 4); }
         for (const m of this.validMoves) {
           ctx.fillStyle = 'rgba(56,189,248,0.48)';
           ctx.beginPath(); ctx.arc(br.x + (m.tc + 0.5) * br.cell, br.y + (m.tr + 0.5) * br.cell, br.cell * 0.2, 0, Math.PI * 2); ctx.fill();
@@ -2330,6 +2655,13 @@
         if (this.finished || this.animDisc || this.roundPause > 0 || (this.mode === 'ai' && this.turn === 2)) return;
         const c = Math.floor((x - this.board.x) / this.cell);
         if (c >= 0 && c < this.cols) this._drop(c);
+      }
+      onKeyDown(e) {
+        if (this.finished || this.animDisc || this.roundPause > 0 || (this.mode === 'ai' && this.turn === 2)) return;
+        const k = e.key, kc = e.keyCode;
+        if (k === 'ArrowLeft' || kc === 37) { e.preventDefault(); this.hoverCol = (this.hoverCol + this.cols - 1) % this.cols; AudioSys.click(); }
+        else if (k === 'ArrowRight' || kc === 39) { e.preventDefault(); this.hoverCol = (this.hoverCol + 1) % this.cols; AudioSys.click(); }
+        else if (k === 'Enter' || k === ' ' || kc === 13 || kc === 23) { e.preventDefault(); this._drop(this.hoverCol); }
       }
       _drop(col) {
         let row = -1; for (let r = this.rows - 1; r >= 0; r--) if (this.grid[r][col] === 0) { row = r; break; }
@@ -2478,6 +2810,15 @@
           ctx.fillStyle = d.color === 1 ? '#ef4444' : '#eab308';
           ctx.beginPath(); ctx.arc(cx, cy, this.cell * 0.38, 0, Math.PI * 2); ctx.fill();
         }
+        if (this.winCells && this.winCells.length) {
+          const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.012);
+          ctx.save();
+          ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3 + pulse * 2;
+          for (const [wr, wc] of this.winCells) {
+            ctx.beginPath(); ctx.arc(b.x + (wc + 0.5) * this.cell, b.y + (wr + 0.5) * this.cell, this.cell * 0.42, 0, Math.PI * 2); ctx.stroke();
+          }
+          ctx.restore();
+        }
         if (this.roundPause > 0 && this.roundMsg) {
           ctx.fillStyle = 'rgba(8, 13, 28, 0.86)'; ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.5;
           ctx.beginPath(); ctx.roundRect(this.w * 0.5 - 170, this.h * 0.5 - 32, 340, 64, 14); ctx.fill(); ctx.stroke();
@@ -2515,12 +2856,14 @@
         const aw = clamp(this.w - 40, 280, 560), ah = clamp(this.h - 32, 320, 620);
         this.arena = { x: (this.w - aw) * 0.5, y: (this.h - ah) * 0.5, w: aw, h: ah };
         this.cols = 7; this.cellW = aw / 7; this.cellH = Math.min(46, ah / 11);
+        this.maxRow = Math.max(8, Math.floor((ah - 56) / this.cellH));
         if (this.launcher) { this.launcher.x = clamp(this.launcher.x, this.arena.x + 20, this.arena.x + aw - 20); this.launcher.y = this.arena.y + ah - 24; }
       }
       resize(w, h) { this.w = w; this.h = h; this._comp(); }
       _spawnRow() {
         for (const b of this.blocks) b.row += 1;
-        if (this.blocks.some(b => b.row >= 8)) {
+        if (this.blocks.some(b => b.row >= (this.maxRow || 10))) {
+          this.fin = true;
           const prev = Storage.getStats().games.ricochet.best;
           const rec = Storage.saveGame('ricochet', g => { if (this.score > g.best) { g.best = this.score; return true; } return false; });
           AudioSys.lose();
@@ -2532,12 +2875,25 @@
       _hud() { this.cb.updateHud([{ label: 'Wave', value: String(this.level) }, { label: 'Orbs', value: String(this.ballCount) }, { label: 'Score', value: String(this.score) }]); }
       onPointerMove(x, y) { if (!this.shooting) { this.aim.x = x; this.aim.y = Math.min(y, this.launcher.y - 28); } }
       onPointerDown(x, y) {
-        if (this.shooting) return;
+        if (this.fin) return;
+        if (this.shooting) { this.fastFwd = !this.fastFwd; AudioSys.click(); return; }
         const dx = x - this.launcher.x, dy = Math.min(y, this.launcher.y - 28) - this.launcher.y, len = Math.hypot(dx, dy) || 1;
-        this.shootDir = { x: dx / len, y: dy / len }; this.shooting = true; this.spawnQueue = this.ballCount; this.spawnTimer = 0; this.firstLanded = false; AudioSys.click();
+        this.shootDir = { x: dx / len, y: dy / len }; this.shooting = true; this.fastFwd = false; this.spawnQueue = this.ballCount; this.spawnTimer = 0; this.firstLanded = false; AudioSys.click();
       }
-      update(dt) {
+      onKeyDown(e) {
+        if (this.fin) return;
+        const k = e.key, kc = e.keyCode;
+        if (this.shooting) {
+          if (k === 'Enter' || k === ' ' || kc === 13 || kc === 23) { e.preventDefault(); this.fastFwd = !this.fastFwd; AudioSys.click(); }
+          return;
+        }
+        if (k === 'ArrowLeft' || kc === 37) { e.preventDefault(); this.aim.x = Math.max(this.arena.x + 20, this.aim.x - 28); }
+        else if (k === 'ArrowRight' || kc === 39) { e.preventDefault(); this.aim.x = Math.min(this.arena.x + this.arena.w - 20, this.aim.x + 28); }
+        else if (k === 'Enter' || k === ' ' || kc === 13 || kc === 23) { e.preventDefault(); this.onPointerDown(this.aim.x, this.aim.y); }
+      }
+      update(rawDt) {
         if (!this.shooting) return;
+        const dt = this.fastFwd ? Math.min(0.08, rawDt * 2.2) : rawDt;
         if (this.spawnQueue > 0) {
           this.spawnTimer -= dt;
           if (this.spawnTimer <= 0) { this.balls.push({ x: this.launcher.x, y: this.launcher.y, vx: this.shootDir.x * 540, vy: this.shootDir.y * 540, r: 7 }); this.spawnQueue--; this.spawnTimer = 0.085; }
@@ -2561,13 +2917,20 @@
           if (b.y > this.launcher.y + 8) { if (!this.firstLanded) { this.firstLanded = true; this.nextX = clamp(b.x, a.x + 20, a.x + a.w - 20); } this.balls.splice(i, 1); }
         }
         if (this.spawnQueue === 0 && !this.balls.length) {
-          this.shooting = false; this.launcher.x = this.nextX; this.level++; if (this.level % 2 === 0) this.ballCount++; this._spawnRow(); this._hud();
+          this.shooting = false; this.fastFwd = false; this.launcher.x = this.nextX; this.level++; if (this.level % 2 === 0) this.ballCount++; this._spawnRow(); this._hud();
         }
       }
       render() {
         const ctx = this.ctx; ctx.fillStyle = '#060913'; ctx.fillRect(0, 0, this.w, this.h);
         const a = this.arena; ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.5;
         ctx.fillRect(a.x, a.y, a.w, a.h); ctx.strokeRect(a.x, a.y, a.w, a.h);
+        const dangerY = a.y + (this.maxRow || 10) * this.cellH;
+        ctx.save(); ctx.setLineDash([6, 6]); ctx.strokeStyle = 'rgba(239,68,68,0.45)'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(a.x + 6, dangerY); ctx.lineTo(a.x + a.w - 6, dangerY); ctx.stroke(); ctx.restore();
+        if (this.shooting) {
+          ctx.fillStyle = this.fastFwd ? '#f59e0b' : '#94a3b8'; ctx.font = '800 12px Inter, sans-serif'; ctx.textAlign = 'right';
+          ctx.fillText(this.fastFwd ? '2× FAST (Tap/OK)' : '1× (Tap/OK for 2×)', a.x + a.w - 10, a.y + 18);
+        }
         for (const blk of this.blocks) {
           const rx = a.x + blk.col * this.cellW + 4, ry = a.y + blk.row * this.cellH + 4, rw = this.cellW - 8, rh = this.cellH - 8;
           ctx.fillStyle = '#1e293b'; ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2; ctx.fillRect(rx, ry, rw, rh); ctx.strokeRect(rx, ry, rw, rh);
@@ -2595,15 +2958,15 @@
     }
 
     class MemoryGame {
-      constructor(ctx, cb, opts) { this.ctx = ctx; this.cb = cb; this.mode = opts.mode || 'ai'; this.diff = opts.difficulty || 'normal'; this.gridSize = opts.gridSize || '4x4'; this.cols = this.gridSize === '6x4' ? 6 : 4; this.rows = 4; this.pairs = (this.cols * this.rows) / 2; this.w = 800; this.h = 600; this.reset(); }
+      constructor(ctx, cb, opts) { this.ctx = ctx; this.cb = cb; this.fx = createEffects(); this.mode = opts.mode || 'ai'; this.diff = opts.difficulty || 'normal'; this.gridSize = opts.gridSize || '4x4'; this.cols = this.gridSize === '6x4' ? 6 : 4; this.rows = 4; this.pairs = (this.cols * this.rows) / 2; this.w = 800; this.h = 600; this.reset(); }
       reset() {
         const pool = Array.from({ length: 99 }, (_, i) => i + 1);
         for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
         const chosen = pool.slice(0, this.pairs), deck = chosen.concat(chosen);
         for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
         const cmap = new Map(); chosen.forEach((v, idx) => cmap.set(v, idx));
-        this.cards = deck.map(v => ({ v, ci: cmap.get(v), open: false, matched: false }));
-        this.first = null; this.second = null; this.lock = 0; this.turn = 1; this.scores = [0, 0]; this.moves = 0; this.aiMem = new Map(); this.aiTimer = 0; this.finished = false;
+        this.cards = deck.map(v => ({ v, ci: cmap.get(v), open: false, matched: false, flip: 0 }));
+        this.first = null; this.second = null; this.lock = 0; this.turn = 1; this.scores = [0, 0]; this.moves = 0; this.streak = 0; this.cursor = { r: 0, c: 0 }; this.cursorActive = false; this.aiMem = new Map(); this.aiTimer = 0; this.finished = false; this.fx.clear();
         this._comp(); this._hud();
       }
       _comp() { const cell = clamp(Math.min((this.w - 40) / this.cols, (this.h - 40) / this.rows), 44, 108); this.br = { x: (this.w - cell * this.cols) * 0.5, y: (this.h - cell * this.rows) * 0.5, w: cell * this.cols, h: cell * this.rows, cell }; }
@@ -2614,8 +2977,18 @@
       }
       onPointerDown(x, y) {
         if (this.finished || this.lock > 0 || (this.mode === 'ai' && this.turn === 2)) return;
+        this.cursorActive = false;
         const c = Math.floor((x - this.br.x) / this.br.cell), r = Math.floor((y - this.br.y) / this.br.cell);
         if (c >= 0 && c < this.cols && r >= 0 && r < this.rows) this._flip(r * this.cols + c);
+      }
+      onKeyDown(e) {
+        if (this.finished || this.lock > 0 || (this.mode === 'ai' && this.turn === 2)) return;
+        const k = e.key, kc = e.keyCode;
+        if (k === 'ArrowUp' || kc === 38) { e.preventDefault(); this.cursorActive = true; this.cursor.r = (this.cursor.r + this.rows - 1) % this.rows; AudioSys.click(); }
+        else if (k === 'ArrowDown' || kc === 40) { e.preventDefault(); this.cursorActive = true; this.cursor.r = (this.cursor.r + 1) % this.rows; AudioSys.click(); }
+        else if (k === 'ArrowLeft' || kc === 37) { e.preventDefault(); this.cursorActive = true; this.cursor.c = (this.cursor.c + this.cols - 1) % this.cols; AudioSys.click(); }
+        else if (k === 'ArrowRight' || kc === 39) { e.preventDefault(); this.cursorActive = true; this.cursor.c = (this.cursor.c + 1) % this.cols; AudioSys.click(); }
+        else if (k === 'Enter' || k === ' ' || kc === 13 || kc === 23) { e.preventDefault(); this.cursorActive = true; this._flip(this.cursor.r * this.cols + this.cursor.c); }
       }
       _flip(idx) {
         const card = this.cards[idx]; if (card.open || card.matched) return;
@@ -2623,7 +2996,8 @@
         if (this.first === null) { this.first = idx; return; }
         this.moves++; const a = this.cards[this.first], b = card;
         if (a.v === b.v) {
-          a.matched = b.matched = true; this.scores[this.turn - 1]++; this.first = null; AudioSys.pop(this.scores[0] + this.scores[1]);
+          a.matched = b.matched = true; this.scores[this.turn - 1]++; this.streak++; this.first = null; AudioSys.pop(this.scores[0] + this.scores[1]);
+          if (this.streak >= 2) this.fx.popup(this.w * 0.5, 42, `${this.streak}× STREAK!`, '#facc15');
           this._hud();
           if (this.scores[0] + this.scores[1] === this.pairs) {
             this.finished = true; const p1 = this.scores[0], p2 = this.scores[1], won = this.mode === 'solo' || p1 >= p2;
@@ -2631,7 +3005,7 @@
             if (won) AudioSys.win(); else AudioSys.lose();
             this.cb.gameOver({ title: this.mode === 'solo' ? 'Cleared!' : (p1 === p2 ? 'Draw' : (p1 > p2 ? 'Player 1 Wins' : (this.mode === 'ai' ? 'AI Wins' : 'Player 2 Wins'))), subtitle: 'Memory Match', primaryLabel: this.mode === 'solo' ? 'Moves' : 'Score', primaryVal: this.mode === 'solo' ? String(this.moves) : `${p1} - ${p2}`, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.memory.wins), isRecord: rec, summary: 'Fresh random numbers generated every game.' });
           } else if (this.mode === 'ai' && this.turn === 2) this.aiTimer = 0.5;
-        } else { this.second = idx; this.lock = 0.75; }
+        } else { this.second = idx; this.lock = 0.75; this.streak = 0; }
       }
       _aiFlip() {
         const closed = this.cards.map((c, i) => (c.open || c.matched) ? -1 : i).filter(i => i >= 0);
@@ -2653,6 +3027,12 @@
         this._flip(closed[Math.floor(Math.random() * closed.length)]);
       }
       update(dt) {
+        this.fx.update(dt);
+        for (const c of this.cards) {
+          const target = (c.open || c.matched) ? 1 : 0;
+          if (c.flip === undefined) c.flip = target;
+          c.flip += (target - c.flip) * Math.min(1, dt * 16);
+        }
         if (this.lock > 0) {
           this.lock -= dt;
           if (this.lock <= 0) {
@@ -2674,14 +3054,25 @@
         for (let i = 0; i < this.cards.length; i++) {
           const r = Math.floor(i / this.cols), c = i % this.cols, card = this.cards[i];
           const x = this.br.x + c * this.br.cell + 6, y = this.br.y + r * this.br.cell + 6, s = this.br.cell - 12;
-          ctx.fillStyle = (card.open || card.matched) ? colors[card.ci] : '#1e293b';
+          const f = card.flip ?? ((card.open || card.matched) ? 1 : 0);
+          const scaleX = Math.max(0.08, Math.abs(f * 2 - 1));
+          const showFront = f >= 0.5;
+          ctx.save();
+          ctx.translate(x + s * 0.5, y + s * 0.5); ctx.scale(scaleX, 1);
+          ctx.fillStyle = showFront ? colors[card.ci] : '#1e293b';
           ctx.strokeStyle = card.matched ? '#22c55e' : '#475569';
-          ctx.lineWidth = 2.5; ctx.beginPath(); ctx.roundRect(x, y, s, s, 10); ctx.fill(); ctx.stroke();
-          if (card.open || card.matched) {
+          ctx.lineWidth = 2.5; ctx.beginPath(); ctx.roundRect(-s * 0.5, -s * 0.5, s, s, 10); ctx.fill(); ctx.stroke();
+          if (showFront) {
             ctx.fillStyle = '#060913'; ctx.font = '800 22px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-            ctx.fillText(String(card.v), x + s * 0.5, y + s * 0.5);
+            ctx.fillText(String(card.v), 0, 0);
+          }
+          ctx.restore();
+          if (this.cursorActive && this.cursor.r === r && this.cursor.c === c && !this.finished) {
+            ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3;
+            ctx.beginPath(); ctx.roundRect(x - 2, y - 2, s + 4, s + 4, 12); ctx.stroke();
           }
         }
+        this.fx.draw(ctx);
       }
       exportState() {
         return {
@@ -2700,7 +3091,7 @@
 
     class XOGame {
       constructor(ctx, cb, opts) { this.ctx = ctx; this.cb = cb; this.mode = opts.mode || 'ai'; this.diff = opts.difficulty || 'hard'; this.w = 800; this.h = 600; this.reset(); }
-      reset() { this.b = Array(9).fill(null); this.turn = 'X'; this.fin = false; this.aiT = 0; this._comp(); this._hud(); }
+      reset() { this.b = Array(9).fill(null); this.turn = 'X'; this.fin = false; this.winLine = null; this.cursor = { r: 1, c: 1 }; this.cursorActive = false; this.aiT = 0; this._comp(); this._hud(); }
       _comp() { const s = clamp(Math.min(this.w, this.h) * 0.72, 220, 420); this.br = { x: (this.w - s) * 0.5, y: (this.h - s) * 0.5, s, cell: s / 3 }; }
       resize(w, h) { this.w = w; this.h = h; this._comp(); }
       _hud() { this.cb.updateHud([{ label: 'Mode', value: this.mode === 'ai' ? '1P AI' : '2P' }, { label: 'Turn', value: this.fin ? 'Done' : this.turn }]); }
@@ -2712,13 +3103,22 @@
         for (let i = 0; i < 9; i++) if (!b[i]) { b[i] = max ? 'O' : 'X'; const v = XOGame.mm(b, d + 1, !max); b[i] = null; best = max ? Math.max(best, v) : Math.min(best, v); }
         return best;
       }
-      onPointerDown(x, y) { if (this.fin || (this.mode === 'ai' && this.turn === 'O')) return; const c = Math.floor((x - this.br.x) / this.br.cell), r = Math.floor((y - this.br.y) / this.br.cell); if (c >= 0 && c < 3 && r >= 0 && r < 3) this._move(r * 3 + c); }
+      onPointerDown(x, y) { if (this.fin || (this.mode === 'ai' && this.turn === 'O')) return; this.cursorActive = false; const c = Math.floor((x - this.br.x) / this.br.cell), r = Math.floor((y - this.br.y) / this.br.cell); if (c >= 0 && c < 3 && r >= 0 && r < 3) this._move(r * 3 + c); }
+      onKeyDown(e) {
+        if (this.fin || (this.mode === 'ai' && this.turn === 'O')) return;
+        const k = e.key, kc = e.keyCode;
+        if (k === 'ArrowUp' || kc === 38) { e.preventDefault(); this.cursorActive = true; this.cursor.r = (this.cursor.r + 2) % 3; AudioSys.click(); }
+        else if (k === 'ArrowDown' || kc === 40) { e.preventDefault(); this.cursorActive = true; this.cursor.r = (this.cursor.r + 1) % 3; AudioSys.click(); }
+        else if (k === 'ArrowLeft' || kc === 37) { e.preventDefault(); this.cursorActive = true; this.cursor.c = (this.cursor.c + 2) % 3; AudioSys.click(); }
+        else if (k === 'ArrowRight' || kc === 39) { e.preventDefault(); this.cursorActive = true; this.cursor.c = (this.cursor.c + 1) % 3; AudioSys.click(); }
+        else if (k === 'Enter' || k === ' ' || kc === 13 || kc === 23) { e.preventDefault(); this.cursorActive = true; this._move(this.cursor.r * 3 + this.cursor.c); }
+      }
       _move(i) {
         if (this.b[i] || this.fin) return;
         this.b[i] = this.turn; AudioSys.click();
         const res = XOGame.win(this.b);
         if (res) {
-          this.fin = true;
+          this.fin = true; this.winLine = res.l;
           if (this.mode === 'ai') Storage.saveGame('xo', g => { res.w === 'X' ? g.wins++ : g.losses++; return false; });
           if (res.w === 'X') AudioSys.win(); else AudioSys.lose();
           this.cb.gameOver({ title: this.mode === 'ai' ? (res.w === 'X' ? 'You Win' : 'AI Wins') : `${res.w} Wins`, subtitle: 'XO Arena', primaryLabel: 'Winner', primaryVal: res.w, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.xo.wins), isRecord: false, summary: 'Three in a row.' });
@@ -2751,6 +3151,18 @@
           if (this.b[i] === 'X') { ctx.strokeStyle = '#38bdf8'; ctx.beginPath(); ctx.moveTo(cx - rad, cy - rad); ctx.lineTo(cx + rad, cy + rad); ctx.moveTo(cx + rad, cy - rad); ctx.lineTo(cx - rad, cy + rad); ctx.stroke(); }
           else { ctx.strokeStyle = '#ef4444'; ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke(); }
         }
+        if (this.winLine) {
+          const a = this.winLine[0], b = this.winLine[2];
+          ctx.strokeStyle = '#facc15'; ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.moveTo(r.x + ((a % 3) + 0.5) * r.cell, r.y + (Math.floor(a / 3) + 0.5) * r.cell);
+          ctx.lineTo(r.x + ((b % 3) + 0.5) * r.cell, r.y + (Math.floor(b / 3) + 0.5) * r.cell);
+          ctx.stroke();
+        }
+        if (this.cursorActive && !this.fin) {
+          ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3;
+          ctx.strokeRect(r.x + this.cursor.c * r.cell + 4, r.y + this.cursor.r * r.cell + 4, r.cell - 8, r.cell - 8);
+        }
       }
       exportState() {
         return { opts: { mode: this.mode, difficulty: this.diff }, b: this.b, turn: this.turn };
@@ -2763,7 +3175,8 @@
     }
 
     class HangmanGame {
-      constructor(ctx, cb) {
+      constructor(ctx, cb, opts = {}) {
+        this.mode = opts.mode || '1p';
         this.ctx = ctx; this.cb = cb; this.w = 800; this.h = 600;
         const bank = {
           Animal: 'ELEPHANT GIRAFFE PENGUIN CHEETAH RHINOCEROS LEOPARD DOLPHIN KANGAROO CROCODILE FLAMINGO BUFFALO ZEBRA LION TIGER MONKEY GORILLA CHIMPANZEE HIPPOPOTAMUS OSTRICH PELICAN EAGLE FALCON PARROT PEACOCK LOBSTER OCTOPUS SHARK WHALE TURTLE TORTOISE RABBIT SQUIRREL HAMSTER HEDGEHOG RACCOON BADGER OTTER BEAVER PANTHER JAGUAR HYENA JACKAL MEERKAT BABOON GAZELLE ANTELOPE WARTHOG PORCUPINE ALPACA ANACONDA ARMADILLO BABIRUSA BARRACUDA BASILISK BELUGA BISON BOBCAT BONOBO BULLDOG BUTTERFLY CAMEL CANARY CAPYBARA CARIBOU CASSOWARY CATERPILLAR CATFISH CHAMELEON CHINCHILLA CHIPMUNK COBRA COCKATOO COUGAR COYOTE CRANE CRICKET CROW CUCKOO CUTTLEFISH DINGO DONKEY DRAGONFLY DROMEDARY DUCKLING DUGONG EAGLETS ECHIDNA FERRET FIREFLY FLAMINGOS FOXES GAZELLES GECKO GERBIL GIBBON GOLDFISH GOPHER GRASSHOPPER GREYHOUND GRIZZLY GROUSE GUINEAPIG HAMSTERS HARE HAWK HERON HERRING HORNET HORSEFLY HUMMINGBIRD IGUANA IMPALA JACKDAW JELLYFISH KINGFISHER KITTEN KIWI KOALA KOMODO KUDU LADYBUG LEMMING LEMUR LEOPARDS LIZARD LLAMA LOCUST MACAW MAGPIE MALLARD MAMMOTH MANATEE MANDRILL MANTIS MARMOSET MARMOT MEERKATS MINK MOLE MONGOOSE MONKEYS MOOSE MOSQUITO MOTH MOUSE MULE MUSKRAT NARWHAL NEWT NIGHTINGALE OCELOT OPOSSUM ORANGUTAN ORCA ORIOLE OSPREY OSTRICHES OYSTER PANDA PANTHERS PARAKEET PARTRIDGE PEACOCKS PELICANS PENGUINS PHEASANT PIGEON PLATYPUS POLARBEAR PONY POODLE PORPOISE POSSUM PRAIRIE PUFFIN PUMA PYTHON QUAIL QUOKKA RABBITS RACOON RATTLESNAKE RAVEN REINDEER RHINO ROBIN ROOSTER SALAMANDER SALMON SANDPIPER SARDINE SCORPION SEAGULL SEAHORSE SEAL SERVAL SHARKS SHEEP SHREW SKUNK SLOTH SNAIL SNAKE SNAPPER SPARROW SPIDER SQUID SQUIRRELS STARFISH STINGRAY STORK SWALLOW SWAN TAPIR TARANTULA TERMITE TERRIER TIGERFISH TOAD TOUCAN TROUT TURKEY TURTLES VIPER VULTURE WALLABY WALRUS WARBLER WASP WEASEL WHALES WILDCAT WILDEBEEST WOLF WOLVERINE WOMBAT WOODPECKER WORM WREN ZEBRAS ZORILLA',
@@ -2790,6 +3203,14 @@
         this.reset();
       }
       reset() {
+        this.hintUsed = false;
+        this.guessed = new Set(); this.wrong = 0;
+        this.timeLeft = 60.0; this.lastSec = 60; this.fin = false;
+        if (this.mode === '2p') {
+          this.entering = true; this.secretBuf = ''; this.word = ''; this.hint = 'Custom 2P';
+          this._comp(); this._hud(); return;
+        }
+        this.entering = false;
         if (!this.bag.length) {
           this.bag = [...this.words];
           for (let i = this.bag.length - 1; i > 0; i--) {
@@ -2799,9 +3220,29 @@
         }
         const pick = this.bag.pop();
         Storage.setDeck('hangman', this.bag);
-        this.word = pick.w; this.hint = pick.c; this.guessed = new Set(); this.wrong = 0;
-        this.timeLeft = 60.0; this.lastSec = 60; this.fin = false;
+        this.word = pick.w; this.hint = pick.c;
         this._comp(); this._hud();
+      }
+      _useHint() {
+        if (this.fin || this.entering || this.hintUsed) return;
+        const hidden = [...new Set([...this.word].filter(c => !this.guessed.has(c)))];
+        if (!hidden.length) return;
+        this.hintUsed = true;
+        const ch = hidden[Math.floor(Math.random() * hidden.length)];
+        this._guessChar(ch);
+      }
+      _guessChar(ch) {
+        if (this.fin || this.entering || this.guessed.has(ch)) return;
+        this.guessed.add(ch);
+        if (this.word.includes(ch)) AudioSys.pop(2); else { this.wrong++; AudioSys.hit(); }
+        this._hud();
+        const won = [...this.word].every(c => this.guessed.has(c));
+        if (won || this.wrong >= 6) {
+          this.fin = true;
+          if (this.mode === '1p') Storage.saveGame('hangman', g => { won ? g.wins++ : g.losses++; return false; });
+          if (won) AudioSys.win(); else AudioSys.lose();
+          this.cb.gameOver({ title: won ? 'Word Solved!' : 'Out of Lives', subtitle: 'Cyber Hangman', primaryLabel: 'Word', primaryVal: this.word, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.hangman.wins), isRecord: false, summary: won ? 'Nice!' : `The word was ${this.word}.` });
+        }
       }
       _comp() {
         const kw = clamp(this.w - 40, 280, 620), bw = (kw - 10 * 6) / 7, bh = this.h < 480 ? 34 : 42;
@@ -2816,20 +3257,37 @@
       _hud() { this.cb.updateHud([{ label: 'Hint', value: this.hint }, { label: 'Lives', value: `${6 - this.wrong}/6` }, { label: 'Time', value: `${Math.ceil(this.timeLeft || 0)}s` }]); }
       onPointerDown(x, y) {
         if (this.fin) return;
-        for (const k of this.keys) if (x >= k.x && x <= k.x + k.w && y >= k.y && y <= k.y + k.h && !this.guessed.has(k.ch)) {
-          this.guessed.add(k.ch); if (this.word.includes(k.ch)) AudioSys.pop(2); else { this.wrong++; AudioSys.hit(); }
-          this._hud();
-          const won = [...this.word].every(ch => this.guessed.has(ch));
-          if (won || this.wrong >= 6) {
-            this.fin = true; Storage.saveGame('hangman', g => { won ? g.wins++ : g.losses++; return false; });
-            if (won) AudioSys.win(); else AudioSys.lose();
-            this.cb.gameOver({ title: won ? 'Word Solved!' : 'Out of Lives', subtitle: 'Cyber Hangman', primaryLabel: 'Word', primaryVal: this.word, secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.hangman.wins), isRecord: false, summary: won ? 'Nice!' : `The word was ${this.word}.` });
+        if (this.entering) {
+          for (const k of this.keys) if (x >= k.x && x <= k.x + k.w && y >= k.y && y <= k.y + k.h) {
+            if (this.secretBuf.length < 14) { this.secretBuf += k.ch; AudioSys.click(); }
+            return;
+          }
+          const b = this.secretBtns || {};
+          if (b.del && x >= b.del.x && x <= b.del.x + b.del.w && y >= b.del.y && y <= b.del.y + b.del.h) { this.secretBuf = this.secretBuf.slice(0, -1); AudioSys.click(); return; }
+          if (b.go && this.secretBuf.length >= 3 && x >= b.go.x && x <= b.go.x + b.go.w && y >= b.go.y && y <= b.go.y + b.go.h) {
+            this.word = this.secretBuf; this.entering = false; AudioSys.dice(); this._hud(); return;
           }
           return;
         }
+        const hb = this.hintBtn;
+        if (hb && !this.hintUsed && x >= hb.x && x <= hb.x + hb.w && y >= hb.y && y <= hb.y + hb.h) { this._useHint(); return; }
+        for (const k of this.keys) if (x >= k.x && x <= k.x + k.w && y >= k.y && y <= k.y + k.h && !this.guessed.has(k.ch)) {
+          this._guessChar(k.ch); return;
+        }
+      }
+      onKeyDown(e) {
+        if (this.fin) return;
+        const k = e.key.toUpperCase();
+        if (this.entering) {
+          if (/^[A-Z]$/.test(k) && this.secretBuf.length < 14) { this.secretBuf += k; AudioSys.click(); }
+          else if (e.key === 'Backspace') { this.secretBuf = this.secretBuf.slice(0, -1); AudioSys.click(); }
+          else if (e.key === 'Enter' && this.secretBuf.length >= 3) { this.word = this.secretBuf; this.entering = false; AudioSys.dice(); this._hud(); }
+          return;
+        }
+        if (/^[A-Z]$/.test(k)) this._guessChar(k);
       }
       update(dt) {
-        if (this.fin) return;
+        if (this.fin || this.entering) return;
         this.timeLeft -= dt;
         const sec = Math.max(0, Math.ceil(this.timeLeft));
         if (sec !== this.lastSec) {
@@ -2864,6 +3322,14 @@
         const fontSize = clamp(Math.floor((this.w - 36) / (this.word.length * 1.45)), 16, 30);
         ctx.fillStyle = '#fff'; ctx.font = `800 ${fontSize}px Inter, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText([...this.word].map(c => this.guessed.has(c) ? c : '_').join(' '), this.w * 0.5, wordY);
+
+        const hb = { x: this.w - 124, y: 14, w: 108, h: 32 };
+        this.hintBtn = hb;
+        ctx.fillStyle = this.hintUsed ? '#1e293b' : '#0ea5e9';
+        ctx.strokeStyle = this.hintUsed ? '#334155' : '#38bdf8'; ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.roundRect(hb.x, hb.y, hb.w, hb.h, 8); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = this.hintUsed ? '#64748b' : '#ffffff'; ctx.font = '800 13px Inter, sans-serif';
+        ctx.fillText(this.hintUsed ? 'HINT USED' : 'USE HINT', hb.x + hb.w * 0.5, hb.y + hb.h * 0.5);
 
         for (const k of this.keys) {
           const used = this.guessed.has(k.ch), good = used && this.word.includes(k.ch);
@@ -2990,6 +3456,14 @@
           if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { b.fn(); return; }
         }
       }
+      onKeyDown(e) {
+        const k = e.key, kc = e.keyCode;
+        if (k === 'Enter' || k === ' ' || kc === 13 || kc === 23) {
+          e.preventDefault();
+          if (this.phase === 'ready') this._startRound();
+          else if (this.phase === 'roundEnd' && !this.fin) { AudioSys.click(); this._nextTurn(); }
+        }
+      }
       update(dt) {
         if (this.phase !== 'playing') return;
         this.timer -= dt;
@@ -3089,19 +3563,43 @@
         }
 
         if (this.phase === 'roundEnd') {
-          const cw = clamp(this.w - 32, 280, 560), ch = compact ? Math.min(260, this.h - 24) : 280;
+          const cw = clamp(this.w - 28, 280, 600);
+          const ch = clamp(this.h - 20, 310, compact ? 340 : 450);
           const bx = cx - cw * 0.5, by = (this.h - ch) * 0.5;
           ctx.fillStyle = '#0f172a'; ctx.strokeStyle = activeCol; ctx.lineWidth = 3;
           ctx.beginPath(); ctx.roundRect(bx, by, cw, ch, 18); ctx.fill(); ctx.stroke();
-          ctx.fillStyle = '#f8fafc'; ctx.font = '900 24px Inter, sans-serif'; ctx.textAlign = 'center';
-          ctx.fillText("TIME'S UP!", cx, by + 40);
-          ctx.fillStyle = '#cbd5e1'; ctx.font = '700 16px Inter, sans-serif';
-          ctx.fillText(`Words Guessed: ${this.roundRaw}${this.useHandicap ? `   •   Handicap: -${this.handicap}` : ''}`, cx, by + 88);
-          ctx.fillStyle = '#4ade80'; ctx.font = '900 30px Inter, sans-serif';
-          ctx.fillText(`+${this.roundNet} POINTS`, cx, by + 132);
-          ctx.fillStyle = '#94a3b8'; ctx.font = '700 15px Inter, sans-serif';
-          ctx.fillText(`${tNames[0]}: ${this.scores[0]}   |   ${tNames[1]}: ${this.scores[1]}`, cx, by + 172);
-          this._btn(ctx, cx - 120, by + ch - 62, 240, 46, `Next: ${tNames[1 - this.teamTurn]}`, '#0ea5e9', '#38bdf8', () => { AudioSys.click(); this._nextTurn(); }, 16);
+          ctx.fillStyle = '#f8fafc'; ctx.font = `900 ${compact ? 19 : 22}px Inter, sans-serif`; ctx.textAlign = 'center';
+          ctx.fillText("ROUND RECAP", cx, by + 26);
+
+          const curRight = this.cardChecked.filter(Boolean).length;
+          const curMissed = this.cardWords.length - curRight;
+          const extraTxt = this.cardsCleared ? ` (+${this.cardsCleared} earlier)` : '';
+          const hTxt = this.useHandicap ? ` • Die -${this.handicap}` : '';
+          ctx.fillStyle = '#4ade80'; ctx.font = `800 ${compact ? 14 : 16}px Inter, sans-serif`;
+          ctx.fillText(`${curRight} Correct • ${curMissed} Missed${extraTxt}${hTxt}  →  +${this.roundNet} PTS`, cx, by + 52);
+
+          // Show all 5 words from the card
+          const listY = by + 72, rowGap = compact ? 5 : 7;
+          const listH = Math.max(120, ch - 144);
+          const rH = clamp(Math.floor((listH - rowGap * 4) / 5), 22, 42);
+          const rW = cw - 36;
+          this.cardWords.forEach((word, i) => {
+            const ok = this.cardChecked[i], ry = listY + i * (rH + rowGap);
+            ctx.fillStyle = ok ? 'rgba(21,128,61,0.38)' : 'rgba(127,29,29,0.28)';
+            ctx.strokeStyle = ok ? '#4ade80' : '#ef4444';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath(); ctx.roundRect(cx - rW * 0.5, ry, rW, rH, 8); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = ok ? '#4ade80' : '#f87171';
+            ctx.font = `900 ${compact ? 13 : 15}px Inter, sans-serif`; ctx.textAlign = 'left';
+            ctx.fillText(ok ? '✓' : '✕', cx - rW * 0.5 + 12, ry + rH * 0.5 + 0.5);
+            ctx.fillStyle = ok ? '#f8fafc' : '#cbd5e1';
+            ctx.font = `700 ${compact ? 13 : 15}px Inter, sans-serif`;
+            ctx.fillText(word, cx - rW * 0.5 + 34, ry + rH * 0.5 + 0.5);
+          });
+
+          ctx.fillStyle = '#94a3b8'; ctx.font = '700 13px Inter, sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText(`${tNames[0]}: ${this.scores[0]}   |   ${tNames[1]}: ${this.scores[1]}`, cx, by + ch - 64);
+          this._btn(ctx, cx - 125, by + ch - 50, 250, 40, `Next: ${tNames[1 - this.teamTurn]}`, '#0ea5e9', '#38bdf8', () => { AudioSys.click(); this._nextTurn(); }, 15);
         }
       }
       exportState() {
@@ -4889,14 +5387,14 @@
     /* ==================== 8. REGISTRY & CONTROLLER ==================== */
     const GAMES = [
       { id: 'chess', title: 'CLASSIC CHESS', cat: 'board', multi: true, catLabel: 'Strategy • 1P/2P', desc: 'Full 8×8 Chess with castling, en passant, promotion, checkmate, and 4 AI difficulty tiers.', obj: 'Checkmate your opponent’s King.', ctrls: ['Click any piece to see legal moves, then click a highlighted square to move.'], rules: 'Includes Castling, En Passant, Pawn Promotion to Queen, and Stalemate.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','medium','hard','extreme'], make: (c, cb, o) => new ChessGame(c, cb, o) },
-      { id: 'ludo', title: 'CLASSIC LUDO', cat: 'board', multi: true, hasColors: true, catLabel: '2–4 Players', desc: 'Big readable board in Blue, Red, Green & Yellow with animated rolling dice and AI or 4P couch play.', obj: 'Race all 4 of your tokens around the board into the center home.', ctrls: ['On your turn, the dice appears in your corner—click the dice or your colored corner base (or press 1/2/3/4) to roll, then click a glowing token to move.'], rules: 'Ludo King rules: Roll 6 to leave base. Bonus roll on 6, capture, or entering Home. Three 6s in a row forfeit your turn. ★ squares & Start squares are safe.', modes: [{id:'ai-2',label:'1P vs 1 AI',pc:2,m:'ai'},{id:'ai-4',label:'1P vs 3 AI',pc:4,m:'ai'},{id:'2p',label:'2P Local',pc:2,m:'2p'},{id:'3p',label:'3P Local',pc:3,m:'2p'},{id:'4p',label:'4P Local',pc:4,m:'2p'}], diffs: null, make: (c, cb, o) => new LudoGame(c, cb, o) },
-      { id: 'snakes', title: 'SNAKES & LADDERS', cat: 'board', multi: true, hasColors: true, formats: [{id:'bounce',label:'Exact Roll (Bounce Back)'},{id:'classic',label:'Any Roll Wins'}], catLabel: '2–4 Players', desc: 'Clear 1–100 numbered board with real ladders, curved snakes, animated dice, and 1–4 players.', obj: 'Be the first player to reach square 100.', ctrls: ['Click anywhere on screen to roll the animated dice.'], rules: 'Roll a 6 to enter Square 1 from outside. Rolling a 6 gives a bonus roll. Landing on an opponent knocks them off the board!', modes: [{id:'ai-2',label:'1P vs AI',pc:2,m:'ai'},{id:'ai-4',label:'1P vs 3 AI',pc:4,m:'ai'},{id:'2p',label:'2P Local',pc:2,m:'2p'},{id:'3p',label:'3P Local',pc:3,m:'2p'},{id:'4p',label:'4P Local',pc:4,m:'2p'}], diffs: null, make: (c, cb, o) => new SnakesGame(c, cb, o) },
-      { id: 'draughts', title: 'CLASSIC DRAUGHTS', cat: 'board', multi: true, catLabel: 'Board • 1P/2P', desc: 'Tournament wood 8×8 draughts with optional captures, King crowns, and 4 AI tiers up to Extremely Hard.', obj: 'Capture all opponent pieces or block all legal moves.', ctrls: ['Click any of your pieces, then click a highlighted diagonal square.'], rules: 'Captures are optional. Reach the far row to crown a King. Hard & Extreme use multi-move lookahead.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','normal','hard','extreme'], make: (c, cb, o) => new DraughtsGame(c, cb, o) },
+      { id: 'ludo', title: 'CLASSIC LUDO', cat: 'board', multi: true, hasColors: true, catLabel: '2–4 Players', desc: 'Big readable board in Blue, Red, Green & Yellow with animated rolling dice and AI or 4P couch play.', obj: 'Race all 4 of your tokens around the board into the center home.', ctrls: ['On your turn, the dice appears in your corner—click the dice or your colored corner base (or press 1/2/3/4) to roll, then click a glowing token to move.'], formats: [{id:'manual',label:'Manual Pick'},{id:'auto1',label:'Auto-Move Single'}], rules: 'Ludo King rules: Roll 6 to leave base. Bonus roll on 6, capture, or entering Home. Three 6s in a row forfeit your turn. ★ squares & Start squares are safe.', modes: [{id:'ai-2',label:'1P vs 1 AI',pc:2,m:'ai'},{id:'ai-4',label:'1P vs 3 AI',pc:4,m:'ai'},{id:'2p',label:'2P Local',pc:2,m:'2p'},{id:'3p',label:'3P Local',pc:3,m:'2p'},{id:'4p',label:'4P Local',pc:4,m:'2p'}], diffs: null, make: (c, cb, o) => new LudoGame(c, cb, o) },
+      { id: 'snakes', title: 'SNAKES & LADDERS', cat: 'board', multi: true, hasColors: true, formats: [{id:'bounce',label:'Exact Roll (Bounce Back)'},{id:'classic',label:'Any Roll Wins'}], catLabel: '2–4 Players', desc: 'Clear 1–100 numbered board with real ladders, curved snakes, animated dice, and 1–4 players.', obj: 'Be the first player to reach square 100.', ctrls: ['Click anywhere on screen to roll the animated dice.'], rules: 'Roll a 6 to enter Square 1 from outside. Rolling a 6 or knocking out an opponent gives a bonus roll!', modes: [{id:'ai-2',label:'1P vs AI',pc:2,m:'ai'},{id:'ai-4',label:'1P vs 3 AI',pc:4,m:'ai'},{id:'2p',label:'2P Local',pc:2,m:'2p'},{id:'3p',label:'3P Local',pc:3,m:'2p'},{id:'4p',label:'4P Local',pc:4,m:'2p'}], diffs: null, make: (c, cb, o) => new SnakesGame(c, cb, o) },
+      { id: 'draughts', title: 'CLASSIC DRAUGHTS', cat: 'board', multi: true, catLabel: 'Board • 1P/2P', desc: 'Tournament wood 8×8 draughts with optional captures, King crowns, and 4 AI tiers up to Extremely Hard.', obj: 'Capture all opponent pieces or block all legal moves.', ctrls: ['Click any of your pieces, then click a highlighted diagonal square.'], formats: [{id:'casual',label:'Casual (Optional)'},{id:'mandatory',label:'Official (Forced Jump)'}], rules: 'Reach the far row to crown a King. Choose Casual (optional jumps) or Official (forced jumps).', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','normal','hard','extreme'], make: (c, cb, o) => new DraughtsGame(c, cb, o) },
       { id: 'connect4', title: 'CONNECT 4', cat: 'board', multi: true, sizes: ['7x6', '9x7'], formats: [{id:'single',label:'Single Game'},{id:'bo3',label:'Best of 3'}], catLabel: 'Board • 1P/2P', desc: 'Smooth falling discs! Choose Classic 7×6 (Connect 4) or Mega 9×7 (Connect 5) in Single or Best of 3.', obj: 'Connect 4 (or 5 on Mega Grid) discs in a row.', ctrls: ['Click any column to drop your disc.'], rules: 'Horizontal, vertical, or diagonal lines win. Best of 3 crowns the first player to 2 round wins.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','normal','hard'], make: (c, cb, o) => new Connect4Game(c, cb, o) },
       { id: 'ricochet', title: 'NEON RICOCHET', cat: 'sports', catLabel: 'Aim & Arcade', desc: 'Aim a laser sight at your own pace and launch bouncing orbs to shatter numbered blocks.', obj: 'Clear waves of blocks before they reach the bottom.', ctrls: ['Aim with cursor and click OK to fire.'], rules: 'Every 2 waves adds another orb to your volley.', modes: null, diffs: null, make: (c, cb) => new RicochetGame(c, cb) },
       { id: 'memory', title: 'MEMORY MATRIX', cat: 'classic', multi: true, sizes: ['4x4', '6x4'], catLabel: 'Memory • 1P/2P', desc: 'Flip tiles to match 8 pairs of fresh random numbers—Solo, vs AI, or 2-Player.', obj: 'Match more pairs than your opponent.', ctrls: ['Click any two tiles to flip them over.'], rules: 'Fresh random numbers every game. Matching a pair gives you another turn.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'},{id:'solo',label:'Solo'}], diffs: ['easy','normal','hard'], make: (c, cb, o) => new MemoryGame(c, cb, o) },
       { id: 'xo', title: 'XO ARENA', cat: 'board', multi: true, catLabel: 'Board • 1P/2P', desc: 'Classic Tic-Tac-Toe with unbeatable Minimax AI and 2-player mode.', obj: 'Align 3 X or O marks in a row.', ctrls: ['Click any empty square on the 3×3 grid.'], rules: 'First to 3 in a row wins.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','normal','hard'], make: (c, cb, o) => new XOGame(c, cb, o) },
-      { id: 'hangman', title: 'CYBER HANGMAN', cat: 'classic', catLabel: 'Word Game', desc: 'Guess from 1,200+ hidden words across 14 categories using a large on-screen A–Z keyboard.', obj: 'Reveal the hidden word before 6 wrong guesses.', ctrls: ['Click any letter button on the screen.'], rules: 'Check the category hint in the top bar.', modes: null, diffs: null, make: (c, cb) => new HangmanGame(c, cb) },
+      { id: 'hangman', title: 'CYBER HANGMAN', cat: 'classic', multi: true, catLabel: 'Word • 1P / 2P', desc: 'Guess from 3,400+ words across 14 categories, or challenge a friend with a secret 2P word!', obj: 'Reveal the hidden word before 6 wrong guesses.', ctrls: ['Click any letter on screen (or type A–Z). Use 1 free Hint per round.'], rules: 'Check the category hint in the top bar. In 2P mode, Player 1 enters a secret word while Player 2 looks away.', modes: [{id:'1p',label:'1P Solo'},{id:'2p',label:'2P Secret Word'}], diffs: null, make: (c, cb, o) => new HangmanGame(c, cb, o) },
       { id: 'wordrush', title: '30 SECONDS / WORD RUSH', cat: 'party', multi: true, sizes: ['15', '25', '35'], formats: [{id:'nodie',label:'No Handicap'},{id:'die',label:'Classic 0-1-2 Die'}], catLabel: 'Party • 1v1 / 2v2 / 3v3', desc: 'The living-room team word race with 1,200+ unique words! Describe 5 words in 30 seconds while guessers look away.', obj: 'Be the first team to reach the target score (15, 25, or 35 points).', ctrls: ['Guessers look away from the TV! Describer clicks Start 30s Round, then taps each guessed word on screen.'], rules: 'Describe the 5 words in any order without saying the word, parts of it, "starts with", or rhymes. Optional 0-1-2 Handicap Die subtracts from round points.', modes: [{id:'2v2',label:'2v2 Family'},{id:'3v3',label:'3v3 Party'},{id:'1v1',label:'1v1 Duel'}], diffs: null, make: (c, cb, o) => new WordRushGame(c, cb, o) },
       { id: 'neondash', title: 'NEON DASH', cat: 'sports', multi: true, catLabel: 'Rhythm • 1P / 2P Duel', desc: 'Geometry Dash built for Smart TVs! 4 stages, dynamic Endless Rush with portals & biomes, Icon Kit & 2P Duel.', obj: 'Reach 100% by jumping over spikes and flying through portals—or beat your opponent’s % in 2P Duel.', ctrls: ['Press OK, Space, Up Arrow, or click anywhere to jump (or pulse-fly in Ship mode). Press Esc/Back to Pause.'], rules: 'Includes 90ms VIDAA latency rewind, 160ms input buffer, Practice checkpoints, and TV 0.9× Tempo.', modes: [{id:'1p',label:'1P Solo'},{id:'2p',label:'2P Couch Duel'}], diffs: null, make: (c, cb, o) => new NeonDashGame(c, cb, o) },
       { id: 'stack', title: 'STACK TOWER', cat: 'sports', multi: true, catLabel: 'Arcade • 1P / 2P', desc: 'Drop sliding neon blocks at the exact moment! Hit Perfect snaps for rising synth notes and block recovery.', obj: 'Build the tallest tower possible—or outlast your friend in 2P Shared Tower.', ctrls: ['Tap OK, Space, Up Arrow, or click anywhere to drop the sliding block.'], rules: 'Any overhang gets sliced off. 5 Perfects in a row widens the block back out!', modes: [{id:'1p',label:'1P Solo'},{id:'2p',label:'2P Shared Tower'}], diffs: null, make: (c, cb, o) => new StackGame(c, cb, o) },
@@ -5106,7 +5604,7 @@
       const fg = el('inst-format-group'), fo = el('inst-format-options'); fo.textContent = '';
       if (g.formats && !inGame) {
         fg.classList.remove('hidden');
-        el('inst-format-label').textContent = g.id === 'wordrush' ? 'Handicap Die' : (g.id === 'chainreaction' ? 'Cascade Speed' : (g.id === 'snakes' ? 'Finish Rule' : 'Match Format'));
+        el('inst-format-label').textContent = g.id === 'wordrush' ? 'Handicap Die' : (g.id === 'chainreaction' ? 'Cascade Speed' : (g.id === 'snakes' ? 'Finish Rule' : (g.id === 'ludo' ? 'Token Move' : (g.id === 'draughts' ? 'Capture Rule' : 'Match Format'))));
         selFormat = g.formats[0].id;
         for (const fm of g.formats) {
           const b = document.createElement('button'); b.className = `seg-btn${fm.id === selFormat ? ' active' : ''}`; b.textContent = fm.label;
