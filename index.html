@@ -248,6 +248,21 @@
     .hud-btn:hover, .hud-btn:focus-visible { background: rgba(56,189,248,0.16); border-color: var(--cyan); }
     .stage-wrapper { position: relative; flex: 1; width: 100%; overflow: hidden; display: grid; place-items: center; touch-action: none; user-select: none; }
     #game-canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+    .ai-bubble {
+      position: absolute; top: 10px; left: 50%; transform: translateX(-50%) translateY(0);
+      z-index: 15; pointer-events: none; max-width: min(92vw, 560px);
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 7px 14px; border-radius: 999px;
+      background: rgba(15, 23, 42, 0.94); border: 1.5px solid rgba(56, 189, 248, 0.55);
+      color: #f8fafc; font-size: 0.86rem; font-weight: 700; letter-spacing: 0.01em;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      transition: opacity 220ms ease, transform 220ms ease;
+    }
+    .ai-bubble.hidden-bubble { opacity: 0; transform: translateX(-50%) translateY(-8px); }
+    .ai-bubble-tag {
+      padding: 2px 7px; border-radius: 999px; background: rgba(56, 189, 248, 0.2);
+      color: var(--cyan); font-size: 0.7rem; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase;
+    }
 
     /* Modals */
     .modal-backdrop {
@@ -401,6 +416,10 @@
         </div>
       </div>
       <div class="stage-wrapper" id="stage-wrapper">
+        <div class="ai-bubble hidden-bubble" id="ai-bubble" aria-live="polite">
+          <span class="ai-bubble-tag">AI</span>
+          <span id="ai-bubble-text"></span>
+        </div>
         <canvas id="game-canvas" tabindex="0"></canvas>
       </div>
     </section>
@@ -457,6 +476,8 @@
         <div class="info-block">
           <div class="setting-row"><span>Master Sound</span><button class="toggle-switch on" id="pause-toggle-master"></button></div>
           <div class="setting-row"><span>Sound Effects</span><button class="toggle-switch on" id="pause-toggle-sfx"></button></div>
+          <div class="setting-row"><span>AI Reactions</span><button class="toggle-switch on" id="pause-toggle-banter"></button></div>
+          <div class="setting-row"><span>AI Spoken Voice</span><button class="toggle-switch on" id="pause-toggle-voice"></button></div>
           <div class="setting-row"><span>Volume</span><input type="range" id="pause-volume" min="0" max="100" value="70"></div>
         </div>
         <div class="modal-actions">
@@ -496,6 +517,8 @@
         <div class="info-block">
           <div class="setting-row"><span>Master Sound</span><button class="toggle-switch on" id="set-toggle-master"></button></div>
           <div class="setting-row"><span>Sound Effects</span><button class="toggle-switch on" id="set-toggle-sfx"></button></div>
+          <div class="setting-row"><span>AI Reactions</span><button class="toggle-switch on" id="set-toggle-banter"></button></div>
+          <div class="setting-row"><span>AI Spoken Voice</span><button class="toggle-switch on" id="set-toggle-voice"></button></div>
           <div class="setting-row"><span>Master Volume</span><input type="range" id="set-volume" min="0" max="100" value="70"></div>
         </div>
         <div class="info-block">
@@ -639,7 +662,7 @@
     const Storage = (() => {
       const KEY = 'couch_arcade_tv_v3';
       const def = () => ({
-        settings: { masterMuted: false, sfxEnabled: true, volume: 0.7 },
+        settings: { masterMuted: false, sfxEnabled: true, volume: 0.7, aiBanter: true, aiVoice: true },
         stats: {
           totalPlayed: 0,
           recentlyPlayed: [],
@@ -669,6 +692,8 @@
           if (raw.settings) {
             state.settings.masterMuted = Boolean(raw.settings.masterMuted);
             state.settings.sfxEnabled = raw.settings.sfxEnabled !== false;
+            state.settings.aiBanter = raw.settings.aiBanter !== false;
+            state.settings.aiVoice = raw.settings.aiVoice !== false;
             const v = Number(raw.settings.volume);
             state.settings.volume = Number.isFinite(v) ? clamp(v, 0, 1) : 0.7;
           }
@@ -764,6 +789,253 @@
         },
         chainElim: () => { tone(190, 0.26, 'sine', 0.18, 58); },
         lose: () => { tone(320, 0.16, 'sawtooth', 0.16, 200); setTimeout(() => tone(200, 0.28, 'sawtooth', 0.16, 100), 140); }
+      };
+    })();
+
+
+    /* ==================== 2B. AI COMMENTARY & VOICEOVER ==================== */
+    const AICommentary = (() => {
+      const recent = [];
+      let hideTimer = null, lastSayT = 0, wasLosing = false, cachedVoice = null;
+      const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
+      const LINES = {
+        missedJump: [
+          "Yo, you just walked right past a free capture. Bold move, bro.",
+          "Hold up, did you seriously just skip that? Appreciate it!",
+          "Bro, you had me cooked and let me slide. Lucky me.",
+          "Not gonna lie, I already said goodbye to that piece—thanks!",
+          "Wait a second… you didn't see that free jump? My lucky day.",
+          "I'll take that mercy, man. Thought I was done there."
+        ],
+        playerCapture: [
+          "Okay, clean shot. Didn't see that angle, I'll give you that.",
+          "Oof, alright—you got me on that one.",
+          "Respect. That was smooth, not gonna lie.",
+          "Hey, easy! That was my favorite piece right there.",
+          "Alright, you're locked in today. I gotta wake up.",
+          "Fair play, bro. Give me two moves to get that back."
+        ],
+        multiJump: [
+          "Yo chill! A multi-jump?! Leave some pieces for me!",
+          "Okay grandmaster, slow down—that combo was nasty!",
+          "Bro just swept half my board in one turn. Now it's personal.",
+          "Whoa, alright! Didn't know we were playing like that!"
+        ],
+        playerKing: [
+          "Alright, nice King. Let's see how long it survives.",
+          "Uh oh, you got your crown. Time for me to lock in.",
+          "Cool crown, bro—just watch your back.",
+          "Royalty on the board now? Alright, challenge accepted."
+        ],
+        aiCapture: [
+          "Yoink. Left that wide open for me, bro.",
+          "Saw that coming three moves ago. Appreciate the gift!",
+          "Too clean. Gotta watch those angles, man.",
+          "Boom. One step closer—stay sharp!",
+          "Didn't think I'd spot that? Come on now."
+        ],
+        aiMove: [
+          "Watch this move right here.",
+          "Told you I had something cooking.",
+          "Wait till you see what this sets up.",
+          "Clean and simple. Your turn, bro.",
+          "Just putting a little pressure on you.",
+          "Let's see how you handle this one.",
+          "Steady… making my way across the board."
+        ],
+        aiComeback: [
+          "Told you not to celebrate early! I'm right back in this!",
+          "And just like that, the comeback is ON!",
+          "Thought you had me? Look at the board now, bro!",
+          "Momentum just flipped—don't blink!"
+        ],
+        aiWinning: [
+          "I'm feeling real comfortable right now, not gonna lie.",
+          "Don't look now, bro, I'm running away with this.",
+          "Slowly taking over the whole board. Smooth."
+        ],
+        aiLosing: [
+          "Alright, I'm sweating a tiny bit… still not out though.",
+          "Okay, you're up right now—don't get too cozy.",
+          "Tough spot for me, I'll admit it. Watch the comeback."
+        ],
+        check: [
+          "Check. Nowhere to hide, bro.",
+          "Knock knock—that's Check. Watch your King!",
+          "Ooh, Check. Pressure's all on you now."
+        ],
+        diceSix: [
+          "Another 6?! Bro, somebody check those dice!",
+          "Six again! Alright, keep rolling hot.",
+          "Of course you pull a 6 right there."
+        ],
+        threeSixes: [
+          "Three 6s in a row?! Pure karma! Sit back down!",
+          "Haha, rolled way too hot—turn gone!",
+          "Three sixes! Thank you very much, my turn."
+        ],
+        knockout: [
+          "Back to zero! Have a nice trip, bro!",
+          "Sorry man, had to send you all the way back!",
+          "Knockout! Watch your step next time!",
+          "All that progress… gone in one roll!"
+        ],
+        ladder: [
+          "Express elevator going up! See you at the top!",
+          "Massive ladder! That's just unfair, bro!",
+          "Straight up the ladder—smooth!"
+        ],
+        snake: [
+          "Ooh, straight down the snake! Tough luck, man!",
+          "Watch out for that snake—sliding all the way down!",
+          "Yikes, that snake just wrecked the whole plan!"
+        ],
+        c4Missed: [
+          "Wait—you didn't block that?! Watch this!",
+          "Bro, you left the door wide open!",
+          "Forgot to check that line, didn't you?"
+        ],
+        c4Threat: [
+          "Careful… I'm one disc away.",
+          "Blocked! Not on my watch, bro.",
+          "Nice try, saw that line building."
+        ],
+        crBigChain: [
+          "Look at that chain reaction!!",
+          "Boom! Half the board just flipped!",
+          "Once that corner popped, it was over!",
+          "Massive cascade—nobody's safe!"
+        ],
+        memStreak: [
+          "How did you remember that?!",
+          "Okay, photographic memory—slow down, bro!",
+          "Another match?! Are you peeking?"
+        ]
+      };
+
+      const QUIET_OPENERS = [
+        "Hmm,", "Alright,", "Okay,", "Wait,", "Yo,", "Ooh,", "Not bad,", "See,", "Careful,", "Watch this,", "Steady,", "Smooth,"
+      ];
+      const QUIET_CORES = [
+        "I see what you're setting up",
+        "trying to sneak up the side?",
+        "that's a slick little move",
+        "let's see how this plays out",
+        "pushing forward, huh?",
+        "playing it cool this turn",
+        "I've got an answer for that",
+        "building pressure slowly",
+        "that changes the whole vibe",
+        "let's test your defense",
+        "keeping me on my toes, bro",
+        "I'm watching that corner closely"
+      ];
+      const QUIET_TAILS = [
+        "", "", "—your move.", "—stay sharp.", "—let's go!", "—don't blink.", "—I'm ready.", "—interesting choice."
+      ];
+
+      function buildLine(cat) {
+        if (LINES[cat]) {
+          const pool = LINES[cat].filter(l => !recent.includes(l));
+          return pick(pool.length ? pool : LINES[cat]);
+        }
+        for (let tries = 0; tries < 8; tries++) {
+          const line = `${pick(QUIET_OPENERS)} ${pick(QUIET_CORES)}${pick(QUIET_TAILS)}`;
+          if (!recent.includes(line)) return line;
+        }
+        return `${pick(QUIET_OPENERS)} ${pick(QUIET_CORES)}.`;
+      }
+
+      function pickCoolGuyVoice() {
+        if (cachedVoice) return cachedVoice;
+        try {
+          const voices = window.speechSynthesis?.getVoices?.() || [];
+          const prefs = ['daniel', 'guy', 'ryan', 'alex', 'david', 'arthur', 'aaron', 'george', 'mark', 'male'];
+          for (const p of prefs) {
+            const v = voices.find(x => x.lang?.startsWith('en') && x.name.toLowerCase().includes(p));
+            if (v) { cachedVoice = v; return v; }
+          }
+          cachedVoice = voices.find(x => x.lang?.startsWith('en')) || voices[0] || null;
+        } catch (_) {}
+        return cachedVoice;
+      }
+
+      let speakTimer = null;
+      function speak(text) {
+        const s = Storage.getSettings();
+        if (s.masterMuted || !s.aiVoice) return;
+        try {
+          const ss = typeof window !== 'undefined' ? window.speechSynthesis : null;
+          if (!ss || typeof SpeechSynthesisUtterance === 'undefined') return;
+          if (speakTimer) { clearTimeout(speakTimer); speakTimer = null; }
+          const doSpeak = () => {
+            const u = new SpeechSynthesisUtterance(text);
+            const v = pickCoolGuyVoice();
+            if (v) u.voice = v;
+            u.lang = v?.lang || 'en-US';
+            u.rate = 1.02;
+            u.pitch = 0.88;
+            u.volume = clamp(s.volume, 0, 1);
+            ss.speak(u);
+            if (ss.paused) ss.resume();
+          };
+          if (ss.speaking || ss.pending) {
+            ss.cancel();
+            speakTimer = setTimeout(doSpeak, 45);
+          } else {
+            doSpeak();
+          }
+        } catch (_) {}
+      }
+      try {
+        if (typeof window !== 'undefined' && window.speechSynthesis && window.speechSynthesis.addEventListener) {
+          window.speechSynthesis.addEventListener('voiceschanged', () => { cachedVoice = null; pickCoolGuyVoice(); });
+        }
+      } catch (_) {}
+
+      return {
+        unlock() {
+          try {
+            const ss = typeof window !== 'undefined' ? window.speechSynthesis : null;
+            if (!ss || typeof SpeechSynthesisUtterance === 'undefined') return;
+            const u = new SpeechSynthesisUtterance('');
+            u.volume = 0;
+            ss.speak(u);
+          } catch (_) {}
+        },
+        resetMatch() { wasLosing = false; this.clear(); },
+        checkScore(diff) {
+          // diff > 0 means AI is ahead; diff < 0 means AI is behind
+          if (diff <= -2 && !wasLosing) { wasLosing = true; this.say('aiLosing', true); return true; }
+          if (diff >= 1 && wasLosing) { wasLosing = false; this.say('aiComeback', true); return true; }
+          if (diff >= 3 && Math.random() < 0.35) { this.say('aiWinning', true); return true; }
+          return false;
+        },
+        say(cat = 'quiet', force = false) {
+          const s = Storage.getSettings();
+          if (!s.aiBanter) return;
+          const now = performance.now();
+          if (!force && now - lastSayT < 550) return;
+          lastSayT = now;
+          const text = buildLine(cat);
+          recent.push(text);
+          if (recent.length > 36) recent.shift();
+          const bub = el('ai-bubble'), txt = el('ai-bubble-text');
+          if (bub && txt) {
+            txt.textContent = text;
+            bub.classList.remove('hidden-bubble');
+            if (hideTimer) clearTimeout(hideTimer);
+            hideTimer = setTimeout(() => bub.classList.add('hidden-bubble'), 3200);
+          }
+          speak(text);
+        },
+        clear() {
+          if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+          const bub = el('ai-bubble');
+          if (bub) bub.classList.add('hidden-bubble');
+          try { if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel(); } catch (_) {}
+        }
       };
     })();
 
@@ -1224,6 +1496,8 @@
         AudioSys.click(); this._hud();
       }
       _execMove(m, fromPromo = false) {
+        const actor = this.turn;
+        const hadCap = actor === 'w' && this._legalMoves(this._cloneState(), 'w').some(x => x.cap);
         this.history.push({
           b: this.b.map(r => r.map(p => p ? { ...p } : null)),
           castle: { ...this.castle }, ep: this.ep ? { ...this.ep } : null,
@@ -1243,6 +1517,23 @@
         this.turn = this.turn === 'w' ? 'b' : 'w';
         const k = this._findKing(this.b, this.turn);
         this.inCheck = Boolean(k && this._isAttacked(this.b, k.r, k.c, this.turn === 'w' ? 'b' : 'w'));
+        if (this.mode === 'ai') {
+          if (this.inCheck) AICommentary.say('check', true);
+          else if (actor === 'w') {
+            if (hadCap && !m.cap) AICommentary.say('missedJump', true);
+            else if (fromPromo) AICommentary.say('playerKing', true);
+            else if (m.cap) AICommentary.say('playerCapture', true);
+            else AICommentary.say('quiet');
+          } else {
+            const vals = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 0 };
+            let wm = 0, bm = 0;
+            for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) { const pc = this.b[r][c]; if (pc) pc.c === 'w' ? wm += vals[pc.t] : bm += vals[pc.t]; }
+            if (!AICommentary.checkScore(Math.round((bm - wm) / 2))) {
+              if (m.cap) AICommentary.say('aiCapture', true);
+              else AICommentary.say('aiMove');
+            }
+          }
+        }
         const pk = this._posKey();
         const repCount = (this.posCounts.get(pk) || 0) + 1;
         this.posCounts.set(pk, repCount);
@@ -1519,7 +1810,7 @@
         if (this.consecSixes >= 3) {
           this.consecSixes = 0; this.phase = 'skip'; this.skipTimer = 1.05;
           this.statusMsg = `${cName} rolled three 6s — Turn forfeited!`;
-          this.fx.popup(this.w * 0.5, this.h * 0.45, 'THREE 6s!', '#ef4444');
+          this.fx.popup(this.w * 0.5, this.h * 0.45, 'THREE 6s!', '#ef4444'); if (this.mode === 'ai') AICommentary.say('threeSixes', true);
           AudioSys.hit(); this._hud(); return;
         }
         const mov = this._movable(pl, this.dice);
@@ -1579,7 +1870,7 @@
                 if (op >= 0 && op <= 50 && ((this.corners[other.seat].start + op) % 52) === absIdx) {
                   this.returning.push({ plId: other.id, idx: i, fromStep: op, t: 0, dur: clamp((op + 1) * 0.017, 0.34, 0.78) });
                   other.tokens[i] = -1; bonusReason = 'Captured opponent!';
-                  this.fx.popup(pt.x, pt.y - 18, 'CAPTURE! +ROLL', '#f59e0b');
+                  this.fx.popup(pt.x, pt.y - 18, 'CAPTURE! +ROLL', '#f59e0b'); if (this.mode === 'ai') AICommentary.say(pl.isAi ? 'aiCapture' : 'knockout', true);
                   this.fx.burst(pt.x, pt.y, '#f59e0b', 8, 110);
                   AudioSys.boom();
                 }
@@ -2076,8 +2367,8 @@
           const dest = this.jumps[cur.pos], pt = this._sqCenter(cur.pos);
           this.phase = 'sliding';
           this.slide = { pl: cur, fromSq: cur.pos, toSq: dest, t: 0, dur: 0.48 };
-          if (dest > cur.pos) { this.fx.popup(pt.x, pt.y - 16, 'LADDER UP!', '#10b981'); AudioSys.pop(4); }
-          else { this.fx.popup(pt.x, pt.y - 16, 'SNAKE SLIDE!', '#ef4444'); AudioSys.boom(); }
+          if (dest > cur.pos) { this.fx.popup(pt.x, pt.y - 16, 'LADDER UP!', '#10b981'); AudioSys.pop(4); if (this.mode === 'ai') AICommentary.say('ladder', true); }
+          else { this.fx.popup(pt.x, pt.y - 16, 'SNAKE SLIDE!', '#ef4444'); AudioSys.boom(); if (this.mode === 'ai') AICommentary.say('snake', true); }
           return;
         }
         this._finishTurn(cur);
@@ -2092,7 +2383,7 @@
               this.returning.push({ plId: other.id, fromSq, toSq: 0, t: 0, dur: clamp(fromSq * 0.013, 0.35, 1.05) });
               other.pos = 0;
               const pt = this._sqCenter(cur.pos);
-              this.fx.popup(pt.x, pt.y - 18, 'KNOCKOUT! +ROLL', '#f59e0b');
+              this.fx.popup(pt.x, pt.y - 18, 'KNOCKOUT! +ROLL', '#f59e0b'); if (this.mode === 'ai') AICommentary.say('knockout', true);
               this.fx.burst(pt.x, pt.y, '#f59e0b', 9, 115);
               AudioSys.boom();
             }
@@ -2510,6 +2801,8 @@
         }
       }
       _exec(m) {
+        const hadJump = !this.chain && this.allMoves.some(x => x.cr !== null);
+        const actor = this.turn;
         const p = this.board[m.fr][m.fc];
         this.board[m.fr][m.fc] = null; this.board[m.tr][m.tc] = p;
         let cap = false;
@@ -2517,13 +2810,30 @@
         let prom = false;
         if (!p.king && ((p.owner === 1 && m.tr === 0) || (p.owner === 2 && m.tr === 7))) { p.king = true; prom = true; }
         if (cap && !prom && this._movesFor(this.board, m.tr, m.tc).j.length) {
+          if (this.mode === 'ai' && actor === 1) AICommentary.say('multiJump', true);
           this.chain = { r: m.tr, c: m.tc }; this.selected = { r: m.tr, c: m.tc };
           this._refresh(); this._syncHud();
           if (this.mode === 'ai' && this.turn === 2) this.aiTimer = 0.32;
           return;
         }
+        if (this.mode === 'ai') {
+          if (actor === 1) {
+            if (hadJump && !cap) AICommentary.say('missedJump', true);
+            else if (prom) AICommentary.say('playerKing', true);
+            else if (cap) AICommentary.say('playerCapture', true);
+            else AICommentary.say('quiet');
+          } else {
+            let p1c = 0, p2c = 0;
+            for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) { const pc = this.board[r][c]; if (pc) pc.owner === 1 ? p1c++ : p2c++; }
+            if (!AICommentary.checkScore(p2c - p1c)) {
+              if (cap) AICommentary.say('aiCapture', true);
+              else AICommentary.say('aiMove');
+            }
+          }
+        }
         this.chain = null; this.selected = null; this.aiChainQueue = [];
-        this.turn = this.turn === 1 ? 2 : 1;
+        if (this.mode === 'ai') AICommentary.say(this.turn === 1 ? 'quiet' : (Math.random() < 0.5 ? 'aiMove' : 'c4Threat'));
+          this.turn = this.turn === 1 ? 2 : 1;
         this._refresh(); this._syncHud();
         if (!this.finished && this.mode === 'ai' && this.turn === 2) this.aiTimer = 0.35;
       }
@@ -2997,7 +3307,7 @@
         this.moves++; const a = this.cards[this.first], b = card;
         if (a.v === b.v) {
           a.matched = b.matched = true; this.scores[this.turn - 1]++; this.streak++; this.first = null; AudioSys.pop(this.scores[0] + this.scores[1]);
-          if (this.streak >= 2) this.fx.popup(this.w * 0.5, 42, `${this.streak}× STREAK!`, '#facc15');
+          if (this.streak >= 2) { this.fx.popup(this.w * 0.5, 42, `${this.streak}× STREAK!`, '#facc15'); if (this.mode === 'ai') AICommentary.say('memStreak', true); }
           this._hud();
           if (this.scores[0] + this.scores[1] === this.pairs) {
             this.finished = true; const p1 = this.scores[0], p2 = this.scores[1], won = this.mode === 'solo' || p1 >= p2;
@@ -5049,7 +5359,7 @@
         }
         if (!exploding.length || this.wave >= 80) {
           this.phase = 'idle';
-          if (this.wave >= 4) this.fx.popup(this.w * 0.5, this.by + 28, `${this.wave}× CHAIN!`, this.players[this.explodeOwner].hex);
+          if (this.wave >= 4) { this.fx.popup(this.w * 0.5, this.by + 28, `${this.wave}× CHAIN!`, this.players[this.explodeOwner].hex); if (this.bots.length) AICommentary.say('crBigChain', true); }
           if (!this._checkEliminationsAndWin()) this._advanceTurn();
           return;
         }
@@ -5202,6 +5512,7 @@
           else if (Math.abs(sc - bestScore) < 0.01) bestMoves.push(mv);
         }
         const chosen = bestMoves[Math.floor(Math.random() * bestMoves.length)];
+        AICommentary.say('quiet');
         this._placeOrb(chosen.r, chosen.c);
       }
       onPointerDown(x, y) {
@@ -5645,6 +5956,7 @@
       el('modal-instructions').classList.add('hidden'); el('modal-gameover').classList.add('hidden'); el('modal-pause').classList.add('hidden');
       document.body.classList.add('in-gameplay'); el('screen-gameplay').classList.remove('hidden');
       el('hud-game-title').textContent = selGame.title; el('pause-title').textContent = selGame.title;
+      AICommentary.resetMatch();
       Storage.recordPlay(selGame.id);
       const canvas = el('game-canvas'), ctx = canvas.getContext('2d');
       el('btn-hud-undo').classList.toggle('hidden', selGame.id !== 'chess' && selGame.id !== 'chainreaction');
@@ -5717,6 +6029,8 @@
       el('btn-home-sound').classList.toggle('active', on);
       el('set-toggle-master').classList.toggle('on', on); el('pause-toggle-master').classList.toggle('on', on);
       el('set-toggle-sfx').classList.toggle('on', s.sfxEnabled); el('pause-toggle-sfx').classList.toggle('on', s.sfxEnabled);
+      el('set-toggle-banter').classList.toggle('on', s.aiBanter); el('pause-toggle-banter').classList.toggle('on', s.aiBanter);
+      el('set-toggle-voice').classList.toggle('on', s.aiVoice); el('pause-toggle-voice').classList.toggle('on', s.aiVoice);
       el('set-volume').value = Math.round(s.volume * 100); el('pause-volume').value = Math.round(s.volume * 100);
     }
 
@@ -5732,13 +6046,13 @@
       el('btn-inst-close').addEventListener('click', () => { el('modal-instructions').classList.add('hidden'); if (gameState === 'paused') { gameState = 'playing'; lastT = performance.now(); rafId = requestAnimationFrame(loop); } });
       el('btn-inst-cancel').addEventListener('click', () => { el('modal-instructions').classList.add('hidden'); if (gameState === 'paused') { gameState = 'playing'; lastT = performance.now(); rafId = requestAnimationFrame(loop); } });
       el('btn-inst-start').addEventListener('click', () => {
-        AudioSys.unlock();
+        AudioSys.unlock(); AICommentary.unlock();
         if (el('btn-inst-start').dataset.inGame === '1') {
           el('modal-instructions').classList.add('hidden'); gameState = 'playing'; lastT = performance.now(); rafId = requestAnimationFrame(loop);
         } else launch(null);
       });
       el('btn-inst-resume').addEventListener('click', () => {
-        AudioSys.unlock();
+        AudioSys.unlock(); AICommentary.unlock();
         const saved = selGame ? Storage.getSession(selGame.id) : null;
         launch(saved);
       });
@@ -5755,13 +6069,13 @@
       });
 
       el('btn-hud-exit').addEventListener('click', () => {
-        pendingContinue = null; saveActiveSession();
+        AICommentary.clear(); pendingContinue = null; saveActiveSession();
         gameState = 'home'; if (rafId) cancelAnimationFrame(rafId); activeGame = null;
         document.body.classList.remove('in-gameplay'); el('screen-gameplay').classList.add('hidden'); renderHome();
       });
       el('btn-hud-pause').addEventListener('click', () => { if (gameState === 'playing') { gameState = 'paused'; if (rafId) cancelAnimationFrame(rafId); syncAudioUI(); el('modal-pause').classList.remove('hidden'); } });
       el('btn-pause-resume').addEventListener('click', () => { el('modal-pause').classList.add('hidden'); gameState = 'playing'; lastT = performance.now(); rafId = requestAnimationFrame(loop); });
-      const restart = () => { pendingContinue = null; el('modal-pause').classList.add('hidden'); el('modal-gameover').classList.add('hidden'); activeGame.reset(); gameState = 'playing'; lastT = performance.now(); if (rafId) cancelAnimationFrame(rafId); rafId = requestAnimationFrame(loop); };
+      const restart = () => { AICommentary.clear(); pendingContinue = null; el('modal-pause').classList.add('hidden'); el('modal-gameover').classList.add('hidden'); activeGame.reset(); gameState = 'playing'; lastT = performance.now(); if (rafId) cancelAnimationFrame(rafId); rafId = requestAnimationFrame(loop); };
       el('btn-hud-restart').addEventListener('click', restart); el('btn-pause-restart').addEventListener('click', restart); el('btn-go-restart').addEventListener('click', restart);
       const exitAll = () => el('btn-hud-exit').click();
       el('btn-pause-exit').addEventListener('click', () => { el('modal-pause').classList.add('hidden'); exitAll(); });
@@ -5772,7 +6086,11 @@
       const chgVol = e => { AudioSys.unlock(); Storage.updateSettings({ volume: Number(e.target.value) / 100 }); AudioSys.sync(); syncAudioUI(); };
       el('btn-home-sound').addEventListener('click', togMaster); el('btn-hud-sound').addEventListener('click', togMaster);
       el('set-toggle-master').addEventListener('click', togMaster); el('pause-toggle-master').addEventListener('click', togMaster);
+      const togBanter = () => { Storage.updateSettings({ aiBanter: !Storage.getSettings().aiBanter }); if (!Storage.getSettings().aiBanter) AICommentary.clear(); syncAudioUI(); };
+      const togVoice = () => { Storage.updateSettings({ aiVoice: !Storage.getSettings().aiVoice }); if (!Storage.getSettings().aiVoice) AICommentary.clear(); syncAudioUI(); };
       el('set-toggle-sfx').addEventListener('click', togSfx); el('pause-toggle-sfx').addEventListener('click', togSfx);
+      el('set-toggle-banter').addEventListener('click', togBanter); el('pause-toggle-banter').addEventListener('click', togBanter);
+      el('set-toggle-voice').addEventListener('click', togVoice); el('pause-toggle-voice').addEventListener('click', togVoice);
       el('set-volume').addEventListener('input', chgVol); el('pause-volume').addEventListener('input', chgVol);
       el('btn-open-settings').addEventListener('click', () => { syncAudioUI(); el('modal-settings').classList.remove('hidden'); });
       el('btn-settings-close').addEventListener('click', () => el('modal-settings').classList.add('hidden'));
