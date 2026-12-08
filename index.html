@@ -46,6 +46,7 @@
     }
 
     :focus-visible { outline: 3px solid var(--cyan); outline-offset: 3px; }
+    button, canvas { touch-action: manipulation; }
     button { font-family: inherit; color: inherit; background: none; border: none; cursor: pointer; }
     .tabular { font-variant-numeric: tabular-nums; }
     .hidden { display: none !important; }
@@ -108,7 +109,7 @@
     /* Topbar */
     .topbar {
       position: sticky; top: 0; z-index: 20;
-      background: rgba(6, 9, 19, 0.92); backdrop-filter: blur(14px);
+      background: rgba(6, 9, 19, 0.97);
       border-bottom: 1px solid var(--border-subtle);
     }
     .topbar-inner {
@@ -250,7 +251,7 @@
 
     /* Modals */
     .modal-backdrop {
-      position: fixed; inset: 0; z-index: 50; background: rgba(5,8,17,0.84); backdrop-filter: blur(12px);
+      position: fixed; inset: 0; z-index: 50; background: rgba(5,8,17,0.93);
       display: grid; place-items: center; padding: 20px; overflow-y: auto;
     }
     .modal-card {
@@ -1665,7 +1666,8 @@
             if (this.phase === 'move' && pl.id === curPl.id && mov.includes(i)) {
               ctx.save();
               ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3 + pulse * 2.5;
-              ctx.shadowColor = '#ffffff'; ctx.shadowBlur = 10 + pulse * 8;
+              ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 4.5 + pulse * 2.5;
+              ctx.beginPath(); ctx.arc(px, py, tokR + 4 + pulse * 2, 0, Math.PI * 2); ctx.stroke();
               ctx.beginPath(); ctx.arc(pt.x, pt.y, br.cell * (0.44 + pulse * 0.08), 0, Math.PI * 2); ctx.stroke();
               ctx.restore();
             }
@@ -4603,9 +4605,13 @@
       el('modal-instructions').classList.remove('hidden');
     }
 
-    function saveActiveSession() {
+    let lastSaveT = 0;
+    function saveActiveSession(force = true) {
       if (!selGame || !activeGame || !activeGame.exportState) return;
       if (activeGame.finished || activeGame.fin) { Storage.clearSession(selGame.id); return; }
+      const now = performance.now();
+      if (!force && now - lastSaveT < 2000) return;
+      lastSaveT = now;
       Storage.saveSession(selGame.id, activeGame.exportState());
     }
 
@@ -4628,7 +4634,7 @@
     }
 
     function renderHud(metrics) {
-      if (gameState === 'playing') saveActiveSession();
+      if (gameState === 'playing') saveActiveSession(false);
       const c = el('hud-metrics'); c.textContent = '';
       for (const m of metrics) {
         const w = document.createElement('div'); w.className = 'hud-metric';
@@ -4641,19 +4647,29 @@
     function resizeCanvas() {
       const wr = el('stage-wrapper'), cv = el('game-canvas');
       if (!wr || !cv || !activeGame) return;
-      const r = wr.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const r = wr.getBoundingClientRect();
+      const rawW = Math.max(220, Math.floor(r.width)), rawH = Math.max(220, Math.floor(r.height));
+      const dpr = (rawW >= 900 || rawH >= 580) ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
       const w = Math.max(220, Math.floor(r.width)), h = Math.max(220, Math.floor(r.height));
       cv.width = Math.floor(w * dpr); cv.height = Math.floor(h * dpr);
       cv.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0);
       activeGame.resize(w, h);
     }
 
+    const SLOW_LOOP_GAMES = new Set(['chess', 'draughts', 'xo', 'memory', 'hangman', 'wordrush']);
+    let lastRenderT = 0;
     function loop(now) {
       if (gameState !== 'playing' || !activeGame) { rafId = null; return; }
       const dt = clamp((now - lastT) / 1000, 0.001, 0.05); lastT = now;
       activeGame.update(dt);
-      if (gameState === 'playing' && activeGame) { activeGame.render(); rafId = requestAnimationFrame(loop); }
-      else rafId = null;
+      if (gameState === 'playing' && activeGame) {
+        const isSlow = selGame && SLOW_LOOP_GAMES.has(selGame.id) && !(activeGame.fx && activeGame.fx.items && activeGame.fx.items.length);
+        if (!isSlow || (now - lastRenderT >= 50)) {
+          activeGame.render();
+          lastRenderT = now;
+        }
+        rafId = requestAnimationFrame(loop);
+      } else rafId = null;
     }
 
     let pendingContinue = null;
@@ -4747,13 +4763,13 @@
       const cv = el('game-canvas');
       const coords = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
       el('btn-hud-undo').addEventListener('click', () => { if (gameState === 'playing' && activeGame?.undo) activeGame.undo(); });
-      window.addEventListener('keydown', e => { if (gameState === 'playing' && activeGame?.onKeyDown) activeGame.onKeyDown(e); }, { capture: true, passive: false });
+      window.addEventListener('keydown', e => { if (gameState === 'playing' && activeGame?.onKeyDown) { activeGame.onKeyDown(e); activeGame.render(); lastRenderT = performance.now(); } }, { capture: true, passive: false });
       window.addEventListener('keyup', e => { if (gameState === 'playing' && activeGame?.onKeyUp) activeGame.onKeyUp(e); }, { capture: true, passive: false });
       window.addEventListener('pointerup', e => { if (gameState === 'playing' && activeGame?.onPointerUp) { const p = coords(e); activeGame.onPointerUp(p.x, p.y); } });
       el('nd-audio-input').addEventListener('change', e => { if (activeGame?.loadCustomAudio && e.target.files?.[0]) activeGame.loadCustomAudio(e.target.files[0]); });
 
-      cv.addEventListener('pointerdown', e => { AudioSys.unlock(); if (gameState === 'playing' && activeGame) { const p = coords(e); activeGame.onPointerDown?.(p.x, p.y); } });
-      window.addEventListener('pointermove', e => { if (gameState === 'playing' && activeGame) { const p = coords(e); activeGame.onPointerMove?.(p.x, p.y); } });
+      cv.addEventListener('pointerdown', e => { AudioSys.unlock(); if (gameState === 'playing' && activeGame) { const p = coords(e); activeGame.onPointerDown?.(p.x, p.y); if (gameState === 'playing') { activeGame.render(); lastRenderT = performance.now(); } } });
+      window.addEventListener('pointermove', e => { if (gameState === 'playing' && activeGame?.onPointerMove) { const p = coords(e); activeGame.onPointerMove(p.x, p.y); } });
       window.addEventListener('resize', () => { if (activeGame) resizeCanvas(); });
       document.addEventListener('visibilitychange', () => { if (document.hidden && gameState === 'playing') { saveActiveSession(); el('btn-hud-pause').click(); } });
       window.addEventListener('beforeunload', () => saveActiveSession());
