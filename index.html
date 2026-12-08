@@ -512,6 +512,18 @@
   </div>
 
   <script>
+  if (typeof CanvasRenderingContext2D !== 'undefined' && !CanvasRenderingContext2D.prototype.roundRect) {
+    CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, r) {
+      const rad = Math.min(Array.isArray(r) ? r[0] : (r || 0), Math.abs(w) / 2, Math.abs(h) / 2);
+      this.moveTo(x + rad, y);
+      this.arcTo(x + w, y, x + w, y + h, rad);
+      this.arcTo(x + w, y + h, x, y + h, rad);
+      this.arcTo(x, y + h, x, y, rad);
+      this.arcTo(x, y, x + w, y, rad);
+      this.closePath();
+      return this;
+    };
+  }
   (function () {
     'use strict';
 
@@ -565,6 +577,16 @@
       return {
         popup(x, y, text, color = '#38bdf8') {
           texts.push({ x, y, text, color, life: 1.15, max: 1.15 });
+        },
+        burst(x, y, color = '#38bdf8', count = 6, speed = 90) {
+          for (let i = 0; i < count; i++) {
+            const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+            const sp = speed * (0.45 + Math.random() * 0.55);
+            confetti.push({
+              x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 30,
+              color, life: 0.35 + Math.random() * 0.2, size: 3.5 + Math.random() * 2.5
+            });
+          }
         },
         celebrate(w, h) {
           const cols = ['#ef4444','#3b82f6','#22c55e','#eab308','#38bdf8','#ec4899'];
@@ -634,7 +656,8 @@
             wordrush: { wins: 0, bestScore: 0, played: 0 },
             neondash: { bestPct: 0, stars: 0, played: 0, progress: {}, iconKit: { cube: 0, ship: 0, c1: '#38bdf8', c2: '#ec4899' }, customLevel: [] },
             stack: { best: 0, wins: 0, played: 0 },
-            jetpack: { best: 0, wins: 0, played: 0 }
+            jetpack: { best: 0, wins: 0, played: 0 },
+            chainreaction: { wins: 0, bestChain: 0, played: 0 }
           }
         }
       });
@@ -731,6 +754,15 @@
         dice: () => { tone(360, 0.04, 'square', 0.1); setTimeout(() => tone(520, 0.05, 'triangle', 0.12), 55); },
         boom: () => tone(120, 0.24, 'sawtooth', 0.24, 42),
         win: () => [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone(f, 0.16, 'triangle', 0.18), i * 85)),
+        chainPlace: () => { tone(290, 0.055, 'sine', 0.15, 430); tone(580, 0.04, 'sine', 0.06, 720); },
+        chainPop: (wave = 0) => {
+          const scale = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99, 880.00, 1046.50];
+          const f = scale[Math.min(scale.length - 1, wave)];
+          tone(f, 0.16, 'sine', 0.17);
+          tone(f * 2, 0.10, 'sine', 0.05);
+          if (wave >= 1) tone(84, 0.12, 'sine', 0.14, 38);
+        },
+        chainElim: () => { tone(190, 0.26, 'sine', 0.18, 58); },
         lose: () => { tone(320, 0.16, 'sawtooth', 0.16, 200); setTimeout(() => tone(200, 0.28, 'sawtooth', 0.16, 100), 140); }
       };
     })();
@@ -4372,6 +4404,488 @@
       }
     }
 
+
+    /* ==================== 7E. GAME 14: CHAIN REACTION (Modern 3D + 1v1 / 2v1 / 3P-6P) ==================== */
+    class ChainReactionGame {
+      constructor(ctx, cb, opts = {}) {
+        this.ctx = ctx; this.cb = cb;
+        this.mode = opts.mode || 'ai';
+        this.diff = opts.difficulty || 'normal';
+        this.gridSize = opts.gridSize || '9x6';
+        this.speed = opts.matchFormat === 'fast' ? 'fast' : 'normal';
+        this.pc = opts.playerCount || (this.mode === 'ai' ? 2 : (this.mode === '2v1' ? 3 : 2));
+        this.bots = Array.isArray(opts.bots) ? opts.bots : (this.mode === 'ai' ? [1] : (this.mode === '2v1' ? [2] : []));
+        this.w = 800; this.h = 600;
+        this.fx = createEffects();
+        this.reset();
+      }
+      reset() {
+        const [cols, rows] = this.gridSize === '7x5' ? [7, 5] : (this.gridSize === '11x7' ? [11, 7] : [9, 6]);
+        this.cols = cols; this.rows = rows;
+        this.grid = Array.from({ length: rows }, () => Array.from({ length: cols }, () => ({ owner: -1, count: 0 })));
+        const palette = [
+          { name: 'Red', hex: '#ef4444', light: '#fecaca', dark: '#7f1d1d' },
+          { name: 'Blue', hex: '#3b82f6', light: '#bfdbfe', dark: '#1e3a8a' },
+          { name: 'Green', hex: '#10b981', light: '#a7f3d0', dark: '#064e3b' },
+          { name: 'Amber', hex: '#f59e0b', light: '#fde68a', dark: '#78350f' },
+          { name: 'Purple', hex: '#a855f7', light: '#e9d5ff', dark: '#4c1d95' },
+          { name: 'Pink', hex: '#ec4899', light: '#fbcfe8', dark: '#831843' }
+        ];
+        this.players = Array.from({ length: this.pc }, (_, i) => {
+          const isAI = this.bots.includes(i);
+          const team = this.mode === '2v1' ? (i < 2 ? 0 : 1) : i;
+          const label = this.mode === '2v1' ? (i < 2 ? `P${i + 1}` : 'AI') : (isAI ? (this.bots.length > 1 ? `AI${i}` : 'AI') : `P${i + 1}`);
+          const col = this.mode === '2v1' && i === 2 ? palette[3] : palette[i];
+          return { idx: i, name: label, hex: col.hex, light: col.light, dark: col.dark, isAI, team, hasPlayed: false, eliminated: false };
+        });
+        this.turn = 0;
+        this.phase = 'idle';
+        this.flying = [];
+        this.explodeOwner = 0;
+        this.wave = 0;
+        this.maxChain = 0;
+        this.history = [];
+        this.aiTimer = 0;
+        this.shakeT = 0;
+        this.shakeAmp = 0;
+        this.animT = 0;
+        this.cursor = { r: Math.floor(rows / 2), c: Math.floor(cols / 2) };
+        this.cursorActive = false;
+        this.fin = false;
+        this.fx.clear();
+        this._layout();
+        this._hud();
+      }
+      _crit(r, c) {
+        let n = 4;
+        if (r === 0 || r === this.rows - 1) n--;
+        if (c === 0 || c === this.cols - 1) n--;
+        return n;
+      }
+      _layout() {
+        const topBarH = 40;
+        const padX = 14, padY = 10;
+        const aw = this.w - padX * 2, ah = this.h - topBarH - padY * 2;
+        const cell = Math.floor(Math.min(aw / this.cols, ah / this.rows));
+        this.cell = Math.max(32, cell);
+        this.bx = Math.floor((this.w - this.cell * this.cols) * 0.5);
+        this.by = Math.floor(topBarH + (this.h - topBarH - this.cell * this.rows) * 0.5);
+      }
+      resize(w, h) { this.w = w; this.h = h; this._layout(); }
+      _vibrate(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (_) {} }
+      _counts() {
+        const counts = new Array(this.pc).fill(0);
+        for (let r = 0; r < this.rows; r++) {
+          for (let c = 0; c < this.cols; c++) {
+            const cell = this.grid[r][c];
+            if (cell.owner >= 0 && cell.count > 0) counts[cell.owner] += cell.count;
+          }
+        }
+        return counts;
+      }
+      _hud() {
+        const pl = this.players[this.turn];
+        const counts = this._counts();
+        const metrics = [
+          { label: 'Turn', value: pl ? pl.name : '—' },
+          { label: 'Board', value: `${this.cols}×${this.rows}` },
+          { label: 'Peak Chain', value: String(this.maxChain) }
+        ];
+        if (this.mode === '2v1') {
+          metrics.push({ label: 'Team', value: String(counts[0] + counts[1]) });
+          metrics.push({ label: 'AI', value: String(counts[2]) });
+        } else {
+          const alive = this.players.filter(p => !p.eliminated).length;
+          metrics.push({ label: 'Alive', value: `${alive}/${this.pc}` });
+        }
+        this.cb.updateHud(metrics);
+      }
+      _pushHistory() {
+        this.history.push({
+          grid: this.grid.map(row => row.map(c => ({ owner: c.owner, count: c.count }))),
+          players: this.players.map(p => ({ ...p })),
+          turn: this.turn,
+          maxChain: this.maxChain
+        });
+        if (this.history.length > 40) this.history.shift();
+      }
+      undo() {
+        if (this.fin || this.phase !== 'idle' || !this.history.length) return;
+        const snap = this.history.pop();
+        this.grid = snap.grid;
+        this.players = snap.players;
+        this.turn = snap.turn;
+        this.maxChain = snap.maxChain;
+        this.aiTimer = 0;
+        AudioSys.click();
+        this._hud();
+      }
+      _placeOrb(r, c) {
+        if (this.fin || this.phase !== 'idle') return false;
+        const cell = this.grid[r][c];
+        if (cell.owner !== -1 && cell.owner !== this.turn) return false;
+        const pl = this.players[this.turn];
+        if (!pl.isAI) this._pushHistory();
+        pl.hasPlayed = true;
+        cell.owner = this.turn;
+        cell.count += 1;
+        this.wave = 0;
+        AudioSys.chainPlace();
+        this._vibrate(12);
+        if (cell.count >= this._crit(r, c)) {
+          this.explodeOwner = this.turn;
+          this._startExplosionWave();
+        } else {
+          this._advanceTurn();
+        }
+        return true;
+      }
+      _startExplosionWave() {
+        const exploding = [];
+        for (let r = 0; r < this.rows; r++) {
+          for (let c = 0; c < this.cols; c++) {
+            const cell = this.grid[r][c];
+            const crit = this._crit(r, c);
+            if (cell.count >= crit) exploding.push({ r, c, crit });
+          }
+        }
+        if (!exploding.length || this.wave >= 80) {
+          this.phase = 'idle';
+          if (this.wave >= 4) this.fx.popup(this.w * 0.5, this.by + 28, `${this.wave}× CHAIN!`, this.players[this.explodeOwner].hex);
+          if (!this._checkEliminationsAndWin()) this._advanceTurn();
+          return;
+        }
+        this.phase = 'exploding';
+        this.wave += 1;
+        if (this.wave > this.maxChain) this.maxChain = this.wave;
+        AudioSys.chainPop(this.wave - 1);
+        this._vibrate(Math.min(55, 16 + this.wave * 6));
+        this.shakeT = 0.12;
+        this.shakeAmp = Math.min(8, 1.5 + exploding.length * 1.1 + this.wave * 0.35);
+
+        const nextFlying = [];
+        const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+        const flyDur = this.speed === 'fast' ? 0.08 : 0.145;
+        for (const ex of exploding) {
+          const cell = this.grid[ex.r][ex.c];
+          cell.count -= ex.crit;
+          if (cell.count <= 0) { cell.count = 0; cell.owner = -1; }
+          const sx = this.bx + (ex.c + 0.5) * this.cell;
+          const sy = this.by + (ex.r + 0.5) * this.cell;
+          this.fx.burst(sx, sy, this.players[this.explodeOwner].hex, 5, 85);
+          for (const [dr, dc] of dirs) {
+            const nr = ex.r + dr, nc = ex.c + dc;
+            if (nr >= 0 && nr < this.rows && nc >= 0 && nc < this.cols) {
+              nextFlying.push({
+                sr: ex.r, sc: ex.c, tr: nr, tc: nc,
+                owner: this.explodeOwner, t: 0, dur: flyDur
+              });
+            }
+          }
+        }
+        this.flying = nextFlying;
+      }
+      _resolveFlyingWave() {
+        for (const f of this.flying) {
+          const cell = this.grid[f.tr][f.tc];
+          cell.owner = f.owner;
+          cell.count += 1;
+        }
+        this.flying = [];
+        if (this._checkEliminationsAndWin()) {
+          this.phase = 'idle';
+          return;
+        }
+        this._startExplosionWave();
+      }
+      _checkEliminationsAndWin() {
+        const counts = this._counts();
+        for (const p of this.players) {
+          if (p.hasPlayed && !p.eliminated && counts[p.idx] === 0) {
+            p.eliminated = true;
+            AudioSys.chainElim();
+            this.fx.popup(this.w * 0.5, this.h * 0.45, `${p.name} OUT!`, p.hex);
+          }
+        }
+        if (this.mode === '2v1') {
+          const humansAlive = (this.players[0].hasPlayed || this.players[1].hasPlayed) && (counts[0] + counts[1] > 0);
+          const aiHasPlayed = this.players[2].hasPlayed;
+          const aiAlive = counts[2] > 0;
+          if (aiHasPlayed && !aiAlive) {
+            this._finishGame('Team Humans Win!', '2v1 Victory');
+            return true;
+          }
+          if (this.players[0].hasPlayed && this.players[1].hasPlayed && !humansAlive) {
+            this._finishGame('AI Wins!', '2v1 Defeat');
+            return true;
+          }
+          return false;
+        }
+        const allStarted = this.players.filter(p => !p.eliminated).every(p => p.hasPlayed);
+        const active = this.players.filter(p => !p.eliminated);
+        if (allStarted && active.length === 1) {
+          const winP = active[0];
+          const title = winP.isAI ? 'Computer Wins!' : `${winP.name} Wins!`;
+          this._finishGame(title, `${this.pc}P Chain Reaction`, winP);
+          return true;
+        }
+        return false;
+      }
+      _finishGame(title, subtitle, winP = null) {
+        this.fin = true;
+        const humanWon = this.mode === '2v1' ? title.includes('Humans') : (winP ? !winP.isAI : true);
+        const rec = Storage.saveGame('chainreaction', g => {
+          if (humanWon) g.wins += 1;
+          if (this.maxChain > (g.bestChain || 0)) { g.bestChain = this.maxChain; return true; }
+          return false;
+        });
+        if (humanWon) AudioSys.win(); else AudioSys.lose();
+        this._hud();
+        this.cb.gameOver({
+          title, subtitle,
+          primaryLabel: 'Peak Chain', primaryVal: `${this.maxChain} Waves`,
+          secondaryLabel: 'Wins', secondaryVal: String(Storage.getStats().games.chainreaction.wins),
+          isRecord: rec,
+          summary: this.maxChain >= 4 ? `Massive ${this.maxChain}-wave cascade decided the board!` : 'Total board takeover complete.'
+        });
+      }
+      _advanceTurn() {
+        for (let step = 1; step <= this.pc; step++) {
+          const nxt = (this.turn + step) % this.pc;
+          if (!this.players[nxt].eliminated) { this.turn = nxt; break; }
+        }
+        this.aiTimer = this.players[this.turn].isAI ? 0.34 : 0;
+        this._hud();
+      }
+      _runAI() {
+        const legal = [];
+        for (let r = 0; r < this.rows; r++) {
+          for (let c = 0; c < this.cols; c++) {
+            const cell = this.grid[r][c];
+            if (cell.owner === -1 || cell.owner === this.turn) legal.push({ r, c });
+          }
+        }
+        if (!legal.length) return;
+        const myTeam = this.players[this.turn].team;
+        const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+        if (this.diff === 'easy') {
+          const pick = legal[Math.floor(Math.random() * legal.length)];
+          this._placeOrb(pick.r, pick.c);
+          return;
+        }
+        let bestScore = -1e9, bestMoves = [];
+        for (const mv of legal) {
+          const cell = this.grid[mv.r][mv.c];
+          const crit = this._crit(mv.r, mv.c);
+          let sc = 0;
+          if (crit === 2) sc += 5; else if (crit === 3) sc += 2.5;
+          if (cell.owner === this.turn) sc += 1.5;
+          const willExplode = cell.count + 1 >= crit;
+          let enemyPressure = 0, enemyCapture = 0;
+          for (const [dr, dc] of dirs) {
+            const nr = mv.r + dr, nc = mv.c + dc;
+            if (nr < 0 || nr >= this.rows || nc < 0 || nc >= this.cols) continue;
+            const nb = this.grid[nr][nc];
+            const nCrit = this._crit(nr, nc);
+            if (nb.owner >= 0 && this.players[nb.owner].team !== myTeam) {
+              if (nb.count === nCrit - 1) {
+                enemyPressure += 12;
+                if (willExplode) enemyCapture += 18 + nb.count * 4;
+              } else if (willExplode) {
+                enemyCapture += 5 + nb.count * 2;
+              }
+            }
+          }
+          if (willExplode) sc += enemyCapture + (this.diff === 'hard' ? 8 : 4);
+          else sc -= enemyPressure * (this.diff === 'hard' ? 1.2 : 0.8);
+          if (cell.count === crit - 2 && !enemyPressure) sc += 3;
+          sc += Math.random() * 0.6;
+          if (sc > bestScore) { bestScore = sc; bestMoves = [mv]; }
+          else if (Math.abs(sc - bestScore) < 0.01) bestMoves.push(mv);
+        }
+        const chosen = bestMoves[Math.floor(Math.random() * bestMoves.length)];
+        this._placeOrb(chosen.r, chosen.c);
+      }
+      onPointerDown(x, y) {
+        if (this.fin || this.phase !== 'idle' || this.players[this.turn].isAI) return;
+        const c = Math.floor((x - this.bx) / this.cell);
+        const r = Math.floor((y - this.by) / this.cell);
+        if (r < 0 || r >= this.rows || c < 0 || c >= this.cols) return;
+        this.cursor = { r, c };
+        this.cursorActive = false;
+        this._placeOrb(r, c);
+      }
+      onKeyDown(e) {
+        const k = e.key, kc = e.keyCode;
+        if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter',' '].includes(k) || [13,23,37,38,39,40].includes(kc)) e.preventDefault();
+        if (this.fin || this.phase !== 'idle') return;
+        if (k === 'Backspace' || k === 'u' || k === 'U') { e.preventDefault(); this.undo(); return; }
+        if (this.players[this.turn].isAI) return;
+        if (k === 'ArrowUp' || kc === 38) { e.preventDefault(); this.cursorActive = true; this.cursor.r = (this.cursor.r + this.rows - 1) % this.rows; AudioSys.click(); }
+        else if (k === 'ArrowDown' || kc === 40) { e.preventDefault(); this.cursorActive = true; this.cursor.r = (this.cursor.r + 1) % this.rows; AudioSys.click(); }
+        else if (k === 'ArrowLeft' || kc === 37) { e.preventDefault(); this.cursorActive = true; this.cursor.c = (this.cursor.c + this.cols - 1) % this.cols; AudioSys.click(); }
+        else if (k === 'ArrowRight' || kc === 39) { e.preventDefault(); this.cursorActive = true; this.cursor.c = (this.cursor.c + 1) % this.cols; AudioSys.click(); }
+        else if (k === 'Enter' || k === ' ' || kc === 13 || kc === 23) {
+          e.preventDefault(); this.cursorActive = true;
+          this._placeOrb(this.cursor.r, this.cursor.c);
+        }
+      }
+      update(dt) {
+        this.animT += dt;
+        this.fx.update(dt);
+        if (this.shakeT > 0) this.shakeT = Math.max(0, this.shakeT - dt);
+        if (this.fin) return;
+        if (this.phase === 'exploding') {
+          let allDone = true;
+          for (const f of this.flying) {
+            f.t = Math.min(f.dur, f.t + dt);
+            if (f.t < f.dur) allDone = false;
+          }
+          if (allDone) this._resolveFlyingWave();
+          return;
+        }
+        if (this.players[this.turn]?.isAI) {
+          this.aiTimer -= dt;
+          if (this.aiTimer <= 0) this._runAI();
+        }
+      }
+      _drawOrb(ctx, x, y, r, col) {
+        ctx.fillStyle = 'rgba(0,0,0,0.38)';
+        ctx.beginPath(); ctx.ellipse(x + r * 0.1, y + r * 0.22, r * 0.92, r * 0.82, 0, 0, Math.PI * 2); ctx.fill();
+        const g = ctx.createRadialGradient(x - r * 0.32, y - r * 0.34, r * 0.08, x, y, r);
+        g.addColorStop(0, col.light);
+        g.addColorStop(0.45, col.hex);
+        g.addColorStop(1, col.dark);
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.65)';
+        ctx.beginPath(); ctx.arc(x - r * 0.3, y - r * 0.32, r * 0.24, 0, Math.PI * 2); ctx.fill();
+      }
+      _drawPlayerBar(ctx) {
+        const counts = this._counts();
+        const pillW = Math.min(116, Math.floor((this.w - 36) / this.pc) - 8);
+        const totalW = this.pc * pillW + (this.pc - 1) * 8;
+        let sx = Math.floor((this.w - totalW) * 0.5);
+        const py = 10, ph = 28;
+        ctx.font = '700 12px Inter, sans-serif';
+        ctx.textBaseline = 'middle';
+        for (let i = 0; i < this.pc; i++) {
+          const p = this.players[i], active = (i === this.turn && !this.fin);
+          ctx.save();
+          ctx.globalAlpha = p.eliminated ? 0.35 : 1;
+          ctx.fillStyle = active ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.85)';
+          ctx.strokeStyle = active ? p.hex : 'rgba(148,163,184,0.22)';
+          ctx.lineWidth = active ? 2 : 1;
+          ctx.beginPath(); ctx.roundRect(sx, py, pillW, ph, 14); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = p.hex;
+          ctx.beginPath(); ctx.arc(sx + 14, py + ph * 0.5, 5.5, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#f8fafc';
+          ctx.textAlign = 'left';
+          ctx.fillText(p.name, sx + 25, py + ph * 0.5 + 0.5);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = p.eliminated ? '#94a3b8' : p.light;
+          ctx.fillText(p.eliminated ? 'OUT' : String(counts[i]), sx + pillW - 10, py + ph * 0.5 + 0.5);
+          ctx.restore();
+          sx += pillW + 8;
+        }
+      }
+      render() {
+        const ctx = this.ctx;
+        ctx.fillStyle = '#070b14'; ctx.fillRect(0, 0, this.w, this.h);
+        this._drawPlayerBar(ctx);
+        const turnPl = this.players[this.turn] || this.players[0];
+        ctx.save();
+        if (this.shakeT > 0) {
+          ctx.translate((Math.random() - 0.5) * this.shakeAmp, (Math.random() - 0.5) * this.shakeAmp);
+        }
+        const bw = this.cols * this.cell, bh = this.rows * this.cell;
+        ctx.fillStyle = '#0c1220';
+        ctx.beginPath(); ctx.roundRect(this.bx - 2, this.by - 2, bw + 4, bh + 4, 10); ctx.fill();
+
+        ctx.strokeStyle = turnPl.hex;
+        ctx.globalAlpha = 0.3;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let r = 1; r < this.rows; r++) {
+          const y = this.by + r * this.cell;
+          ctx.moveTo(this.bx, y); ctx.lineTo(this.bx + bw, y);
+        }
+        for (let c = 1; c < this.cols; c++) {
+          const x = this.bx + c * this.cell;
+          ctx.moveTo(x, this.by); ctx.lineTo(x, this.by + bh);
+        }
+        ctx.stroke();
+        ctx.globalAlpha = 0.8;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.roundRect(this.bx, this.by, bw, bh, 8); ctx.stroke();
+        ctx.globalAlpha = 1;
+
+        const orbR = Math.max(6, this.cell * 0.21);
+        for (let r = 0; r < this.rows; r++) {
+          for (let c = 0; c < this.cols; c++) {
+            const cell = this.grid[r][c];
+            if (cell.owner < 0 || cell.count <= 0) continue;
+            const col = this.players[cell.owner];
+            const crit = this._crit(r, c);
+            const cx = this.bx + (c + 0.5) * this.cell;
+            const cy = this.by + (r + 0.5) * this.cell;
+            const isCritical = cell.count >= crit - 1;
+            const vib = isCritical ? 2.3 : 0.4;
+            const vx = Math.sin(this.animT * (isCritical ? 32 : 3.5) + r * 3.1 + c * 5.7) * vib;
+            const vy = Math.cos(this.animT * (isCritical ? 36 : 3.2) + r * 4.3 + c * 2.1) * vib;
+            const rot = this.animT * (isCritical ? 4.0 : 1.2) + (r + c) * 0.8;
+
+            if (cell.count === 1) {
+              this._drawOrb(ctx, cx + vx, cy + vy, orbR, col);
+            } else if (cell.count === 2) {
+              const off = orbR * 0.68;
+              this._drawOrb(ctx, cx + vx + Math.cos(rot) * off, cy + vy + Math.sin(rot) * off, orbR * 0.9, col);
+              this._drawOrb(ctx, cx + vx - Math.cos(rot) * off, cy + vy - Math.sin(rot) * off, orbR * 0.9, col);
+            } else {
+              const n = Math.min(3, cell.count), off = orbR * 0.78;
+              for (let i = 0; i < n; i++) {
+                const a = rot + (i * Math.PI * 2) / n;
+                this._drawOrb(ctx, cx + vx + Math.cos(a) * off, cy + vy + Math.sin(a) * off, orbR * 0.84, col);
+              }
+            }
+          }
+        }
+
+        for (const f of this.flying) {
+          const rawU = clamp(f.t / f.dur, 0, 1);
+          const u = 1 - Math.pow(1 - rawU, 2);
+          const x = this.bx + (f.sc + (f.tc - f.sc) * u + 0.5) * this.cell;
+          const y = this.by + (f.sr + (f.tr - f.sr) * u + 0.5) * this.cell;
+          this._drawOrb(ctx, x, y, orbR * 0.92, this.players[f.owner]);
+        }
+
+        if (this.cursorActive && this.phase === 'idle' && !this.players[this.turn]?.isAI) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.roundRect(this.bx + this.cursor.c * this.cell + 3, this.by + this.cursor.r * this.cell + 3, this.cell - 6, this.cell - 6, 6); ctx.stroke();
+        }
+
+        ctx.restore();
+        this.fx.draw(ctx);
+      }
+      exportState() {
+        return {
+          opts: { mode: this.mode, difficulty: this.diff, gridSize: this.gridSize, playerCount: this.pc, bots: this.bots, matchFormat: this.speed },
+          grid: this.grid, players: this.players, turn: this.turn, maxChain: this.maxChain
+        };
+      }
+      importState(s) {
+        if (!s || !s.grid) return;
+        this.grid = s.grid;
+        if (Array.isArray(s.players) && s.players.length === this.pc) this.players = s.players;
+        this.turn = s.turn || 0;
+        this.maxChain = s.maxChain || 0;
+        this.phase = 'idle'; this.flying = []; this.fin = false;
+        this.aiTimer = this.players[this.turn]?.isAI ? 0.34 : 0;
+        this._hud();
+      }
+    }
+
     /* ==================== 8. REGISTRY & CONTROLLER ==================== */
     const GAMES = [
       { id: 'chess', title: 'CLASSIC CHESS', cat: 'board', multi: true, catLabel: 'Strategy • 1P/2P', desc: 'Full 8×8 Chess with castling, en passant, promotion, checkmate, and 4 AI difficulty tiers.', obj: 'Checkmate your opponent’s King.', ctrls: ['Click any piece to see legal moves, then click a highlighted square to move.'], rules: 'Includes Castling, En Passant, Pawn Promotion to Queen, and Stalemate.', modes: [{id:'ai',label:'1P vs AI'},{id:'2p',label:'2P Local'}], diffs: ['easy','medium','hard','extreme'], make: (c, cb, o) => new ChessGame(c, cb, o) },
@@ -4386,7 +4900,8 @@
       { id: 'wordrush', title: '30 SECONDS / WORD RUSH', cat: 'party', multi: true, sizes: ['15', '25', '35'], formats: [{id:'nodie',label:'No Handicap'},{id:'die',label:'Classic 0-1-2 Die'}], catLabel: 'Party • 1v1 / 2v2 / 3v3', desc: 'The living-room team word race with 1,200+ unique words! Describe 5 words in 30 seconds while guessers look away.', obj: 'Be the first team to reach the target score (15, 25, or 35 points).', ctrls: ['Guessers look away from the TV! Describer clicks Start 30s Round, then taps each guessed word on screen.'], rules: 'Describe the 5 words in any order without saying the word, parts of it, "starts with", or rhymes. Optional 0-1-2 Handicap Die subtracts from round points.', modes: [{id:'2v2',label:'2v2 Family'},{id:'3v3',label:'3v3 Party'},{id:'1v1',label:'1v1 Duel'}], diffs: null, make: (c, cb, o) => new WordRushGame(c, cb, o) },
       { id: 'neondash', title: 'NEON DASH', cat: 'sports', multi: true, catLabel: 'Rhythm • 1P / 2P Duel', desc: 'Geometry Dash built for Smart TVs! 4 stages, dynamic Endless Rush with portals & biomes, Icon Kit & 2P Duel.', obj: 'Reach 100% by jumping over spikes and flying through portals—or beat your opponent’s % in 2P Duel.', ctrls: ['Press OK, Space, Up Arrow, or click anywhere to jump (or pulse-fly in Ship mode). Press Esc/Back to Pause.'], rules: 'Includes 90ms VIDAA latency rewind, 160ms input buffer, Practice checkpoints, and TV 0.9× Tempo.', modes: [{id:'1p',label:'1P Solo'},{id:'2p',label:'2P Couch Duel'}], diffs: null, make: (c, cb, o) => new NeonDashGame(c, cb, o) },
       { id: 'stack', title: 'STACK TOWER', cat: 'sports', multi: true, catLabel: 'Arcade • 1P / 2P', desc: 'Drop sliding neon blocks at the exact moment! Hit Perfect snaps for rising synth notes and block recovery.', obj: 'Build the tallest tower possible—or outlast your friend in 2P Shared Tower.', ctrls: ['Tap OK, Space, Up Arrow, or click anywhere to drop the sliding block.'], rules: 'Any overhang gets sliced off. 5 Perfects in a row widens the block back out!', modes: [{id:'1p',label:'1P Solo'},{id:'2p',label:'2P Shared Tower'}], diffs: null, make: (c, cb, o) => new StackGame(c, cb, o) },
-      { id: 'jetpack', title: 'NEON JETPACK', cat: 'sports', multi: true, catLabel: 'Arcade • 1P / 2P Duel', desc: 'Single-button Jetpack Joyride action! Dodging laser zappers, missiles & collecting coins with Shield and Magnet power-ups.', obj: 'Fly as far as possible—or beat your opponent’s distance in 2P Duel.', ctrls: ['Tap or hold OK, Space, Up Arrow, or click to thrust upward.'], rules: '180ms Tap-Pulse lets you fly smoothly with a TV remote. Watch for ! laser & missile warnings.', modes: [{id:'1p',label:'1P Solo'},{id:'2p',label:'2P Distance Duel'}], diffs: null, make: (c, cb, o) => new JetpackGame(c, cb, o) }
+      { id: 'jetpack', title: 'NEON JETPACK', cat: 'sports', multi: true, catLabel: 'Arcade • 1P / 2P Duel', desc: 'Single-button Jetpack Joyride action! Dodging laser zappers, missiles & collecting coins with Shield and Magnet power-ups.', obj: 'Fly as far as possible—or beat your opponent’s distance in 2P Duel.', ctrls: ['Tap or hold OK, Space, Up Arrow, or click to thrust upward.'], rules: '180ms Tap-Pulse lets you fly smoothly with a TV remote. Watch for ! laser & missile warnings.', modes: [{id:'1p',label:'1P Solo'},{id:'2p',label:'2P Distance Duel'}], diffs: null, make: (c, cb, o) => new JetpackGame(c, cb, o) },
+      { id: 'chainreaction', title: 'CHAIN REACTION', cat: 'board', multi: true, sizes: ['7x5', '9x6', '11x7'], formats: [{id:'normal',label:'Normal Speed'},{id:'fast',label:'Fast Cascade'}], catLabel: 'Strategy • 1P–6P', desc: 'Modern 3D strategy for 1P vs AI, 2v1, mixed Human+Bot battles, or up to 6 players on the big screen!', obj: 'Take over the entire grid by triggering chain-reaction sphere explosions.', ctrls: ['Click any empty cell or your own colored cell (or move with TV D-pad and press OK) to place a sphere. Press Undo anytime.'], rules: 'Corners pop at 2, edges at 3, middle cells at 4. Explosions convert enemy spheres and cascade across the board!', modes: [{id:'ai',label:'1P vs AI',pc:2,m:'ai',bots:[1]},{id:'2p',label:'2P Local',pc:2,m:'2p',bots:[]},{id:'2v1',label:'2v1 vs AI',pc:3,m:'2v1',bots:[2]},{id:'1v2ai',label:'1P vs 2 AI',pc:3,m:'3p',bots:[1,2]},{id:'3p',label:'3P Local',pc:3,m:'3p',bots:[]},{id:'2v2ai',label:'2P vs 2 AI',pc:4,m:'4p',bots:[2,3]},{id:'4p',label:'4P Local',pc:4,m:'4p',bots:[]},{id:'1v4ai',label:'1P vs 4 AI',pc:5,m:'5p',bots:[1,2,3,4]},{id:'5p',label:'5P Local',pc:5,m:'5p',bots:[]},{id:'1v5ai',label:'1P vs 5 AI',pc:6,m:'6p',bots:[1,2,3,4,5]},{id:'6p',label:'6P Local',pc:6,m:'6p',bots:[]}], diffs: ['easy','normal','hard'], make: (c, cb, o) => new ChainReactionGame(c, cb, o) }
     ];
 
     function drawThumb(canvas, id) {
@@ -4420,6 +4935,16 @@
       } else if (id === 'stack') {
         ctx.fillStyle = '#060913'; ctx.fillRect(0, 0, 320, 180);
         ['#38bdf8','#8b5cf6','#ec4899','#facc15'].forEach((c, i) => { ctx.fillStyle = c; ctx.fillRect(100 + i * 6, 126 - i * 22, 120 - i * 12, 18); });
+      } else if (id === 'chainreaction') {
+        ctx.fillStyle = '#070b14'; ctx.fillRect(0, 0, 320, 180);
+        ctx.strokeStyle = 'rgba(148,163,184,0.28)'; ctx.lineWidth = 1;
+        for (let i = 0; i <= 4; i++) { ctx.beginPath(); ctx.moveTo(80 + i * 40, 30); ctx.lineTo(80 + i * 40, 150); ctx.stroke(); }
+        for (let i = 0; i <= 3; i++) { ctx.beginPath(); ctx.moveTo(80, 30 + i * 40); ctx.lineTo(240, 30 + i * 40); ctx.stroke(); }
+        [['#fecaca','#ef4444','#7f1d1d',100,50,11],['#fecaca','#ef4444','#7f1d1d',113,56,9],['#bfdbfe','#3b82f6','#1e3a8a',140,90,12],['#a7f3d0','#10b981','#064e3b',180,90,11],['#fde68a','#f59e0b','#78350f',220,130,11]].forEach(([l,c,d,x,y,r]) => {
+          const g = ctx.createRadialGradient(x - r*0.3, y - r*0.3, 1, x, y, r);
+          g.addColorStop(0, l); g.addColorStop(0.5, c); g.addColorStop(1, d);
+          ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+        });
       } else if (id === 'jetpack') {
         ctx.fillStyle = '#060913'; ctx.fillRect(0, 0, 320, 180);
         ctx.fillStyle = '#38bdf8'; ctx.fillRect(80, 74, 24, 30);
@@ -4438,7 +4963,7 @@
       }
     }
 
-    let activeCat = 'all', selGame = null, selMode = 'ai', selPlayerCount = 2, selDiff = 'medium', selSize = '4x4', selFormat = 'single';
+    let activeCat = 'all', selGame = null, selMode = 'ai', selPlayerCount = 2, selBots = [], selDiff = 'medium', selSize = '4x4', selFormat = 'single';
     let selColors = ['red', 'blue', 'green', 'yellow'];
     let activeGame = null, gameState = 'home', rafId = null, lastT = 0;
 
@@ -4535,6 +5060,7 @@
       if (!inGame) {
         selMode = g.modes ? (g.modes[0].m || g.modes[0].id) : 'ai';
         selPlayerCount = g.modes && g.modes[0].pc ? g.modes[0].pc : 2;
+        selBots = g.modes && Array.isArray(g.modes[0].bots) ? g.modes[0].bots : [];
         selDiff = g.diffs ? g.diffs[Math.min(1, g.diffs.length - 1)] : 'normal';
         selColors = ['red', 'blue', 'green', 'yellow'];
       }
@@ -4552,8 +5078,9 @@
             AudioSys.click();
             selMode = m.m || m.id;
             selPlayerCount = m.pc || 2;
+            selBots = Array.isArray(m.bots) ? m.bots : [];
             [...mo.children].forEach(x => x.classList.remove('active')); b.classList.add('active');
-            el('inst-diff-group').classList.toggle('hidden', !(g.diffs && selMode === 'ai'));
+            el('inst-diff-group').classList.toggle('hidden', !(g.diffs && (selMode === 'ai' || selMode === '2v1' || selBots.length > 0)));
             renderColorPickers(g, selMode === 'ai' ? 1 : selPlayerCount);
           });
           mo.appendChild(b);
@@ -4563,7 +5090,7 @@
       if (!inGame) renderColorPickers(g, selMode === 'ai' ? 1 : selPlayerCount);
       else el('inst-colors-group').classList.add('hidden');
 
-      const sizeLabels = { '4x4': '4×4 (8 Pairs)', '6x4': '6×4 (12 Pairs)', '7x6': 'Classic 7×6 (Connect 4)', '9x7': 'Mega 9×7 (Connect 5)', '15': 'Quick (15 Pts)', '25': 'Standard (25 Pts)', '35': 'Marathon (35 Pts)', '8': '8 Rounds', '12': '12 Rounds', '16': '16 Rounds' };
+      const sizeLabels = { '4x4': '4×4 (8 Pairs)', '6x4': '6×4 (12 Pairs)', '7x6': 'Classic 7×6 (Connect 4)', '9x7': 'Mega 9×7 (Connect 5)', '7x5': 'Quick 7×5 (Big Boxes)', '9x6': 'Classic 9×6', '11x7': 'Big TV 11×7', '15': 'Quick (15 Pts)', '25': 'Standard (25 Pts)', '35': 'Marathon (35 Pts)', '8': '8 Rounds', '12': '12 Rounds', '16': '16 Rounds' };
       const sg = el('inst-size-group'), so = el('inst-size-options'); so.textContent = '';
       if (g.sizes && !inGame) {
         sg.classList.remove('hidden');
@@ -4579,7 +5106,7 @@
       const fg = el('inst-format-group'), fo = el('inst-format-options'); fo.textContent = '';
       if (g.formats && !inGame) {
         fg.classList.remove('hidden');
-        el('inst-format-label').textContent = g.id === 'wordrush' ? 'Handicap Die' : (g.id === 'emojicharades' ? 'Game Style' : (g.id === 'snakes' ? 'Finish Rule' : 'Match Format'));
+        el('inst-format-label').textContent = g.id === 'wordrush' ? 'Handicap Die' : (g.id === 'chainreaction' ? 'Cascade Speed' : (g.id === 'snakes' ? 'Finish Rule' : 'Match Format'));
         selFormat = g.formats[0].id;
         for (const fm of g.formats) {
           const b = document.createElement('button'); b.className = `seg-btn${fm.id === selFormat ? ' active' : ''}`; b.textContent = fm.label;
@@ -4590,7 +5117,7 @@
 
       const dg = el('inst-diff-group'), do_ = el('inst-diff-options'); do_.textContent = '';
       if (g.diffs && !inGame) {
-        dg.classList.toggle('hidden', g.modes && selMode !== 'ai');
+        dg.classList.toggle('hidden', g.modes && selMode !== 'ai' && selMode !== '2v1' && selBots.length === 0);
         for (const d of g.diffs) {
           const b = document.createElement('button'); b.className = `seg-btn${d === selDiff ? ' active' : ''}`; b.textContent = d === 'extreme' ? 'EXTREME' : d.toUpperCase();
           b.addEventListener('click', () => { AudioSys.click(); selDiff = d; [...do_.children].forEach(x => x.classList.remove('active')); b.classList.add('active'); });
@@ -4622,8 +5149,8 @@
       el('hud-game-title').textContent = selGame.title; el('pause-title').textContent = selGame.title;
       Storage.recordPlay(selGame.id);
       const canvas = el('game-canvas'), ctx = canvas.getContext('2d');
-      el('btn-hud-undo').classList.toggle('hidden', selGame.id !== 'chess');
-      const opts = (resumeData && resumeData.opts) ? resumeData.opts : { mode: selMode, playerCount: selPlayerCount, difficulty: selDiff, colors: [...selColors], gridSize: selSize, matchFormat: selFormat };
+      el('btn-hud-undo').classList.toggle('hidden', selGame.id !== 'chess' && selGame.id !== 'chainreaction');
+      const opts = (resumeData && resumeData.opts) ? resumeData.opts : { mode: selMode, playerCount: selPlayerCount, bots: [...selBots], difficulty: selDiff, colors: [...selColors], gridSize: selSize, matchFormat: selFormat };
       activeGame = selGame.make(ctx, { updateHud: renderHud, gameOver: showOver }, opts);
       if (resumeData && activeGame.importState) activeGame.importState(resumeData);
       else Storage.clearSession(selGame.id);
@@ -4793,7 +5320,7 @@
         r: 1.5 + Math.random() * 2.5, col: ['#38bdf8', '#a855f7', '#f59e0b'][i % 3]
       }));
       const start = performance.now(), dur = 5500;
-      const stages = ['Booting K-APPS STUDIO Engine...', 'Calibrating TV Remote & Audio...', 'Loading 13 Couch Classics...', 'Ready for Couch Play!'];
+      const stages = ['Booting K-APPS STUDIO Engine...', 'Calibrating TV Remote & Audio...', 'Loading 14 Couch Classics...', 'Ready for Couch Play!'];
       const stepSplash = (now) => {
         if (done) return;
         const u = clamp((now - start) / dur, 0, 1);
